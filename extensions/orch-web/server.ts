@@ -10,6 +10,7 @@
  *   GET  /api/rows              inbox rows: sessions, live state, groups, unread
  *   GET  /api/models            selectable models (enabledModels + thinking levels)
  *   GET  /api/catalog           $skills, /commands and prompt templates for the composer
+ *   GET  /api/questions         questions waiting on you (the TUI's /questions)
  *   GET  /api/mentions          sessions an @[ mention can reference, by group
  *   GET  /api/agent/:id/stream  SSE: transcript + live run events (poll-based)
  *   POST /api/send              { id, text }      queue or start a run
@@ -24,6 +25,7 @@
  *   POST /api/group/edit        { action, id?, name? }  create / rename / remove / default
  *   POST /api/meta              { id, patch }     pin / archive / unread / hide
  *   POST /api/seen              { id }
+ *   POST /api/questions/answer  { source, key, answer }
  *
  * Terminals (opt-in, ORCH_WEB_ALLOW_TERM=1 — see terminal.ts):
  *   GET  /terminal              the terminal client page
@@ -82,6 +84,11 @@ import {
 import { InboxGroups } from "../inbox/groups.ts";
 import { beforeRun } from "../../lib/session-branch.ts";
 import { writeClone } from "../../lib/session-clone.ts";
+import {
+	answerByKey,
+	readQuestions,
+	type Question,
+} from "../../lib/questions.ts";
 import { loadPty, ptyStatus, TermError, TerminalHost } from "./terminal.ts";
 import {
 	CATALOG_MARKER,
@@ -1229,6 +1236,26 @@ export interface MentionChoice {
 	value: string;
 }
 
+/**
+ * The questions waiting on a human, in the shape the phone draws.
+ *
+ * Same store the TUI's `/questions` list reads (`lib/questions.ts`), so the two
+ * front ends can never disagree about what is open and an answer from the phone
+ * lands in the same record the runner polls. The absolute record path is
+ * deliberately not on the wire: a client identifies a question by
+ * (source, key), which is what `answerByKey` looks it up by.
+ */
+export function questionChoices(): {
+	questions: Array<Omit<Question, "file">>;
+	open: number;
+} {
+	const all = readQuestions();
+	return {
+		questions: all.map(({ file: _file, ...q }) => q),
+		open: all.filter((q) => q.state === "open").length,
+	};
+}
+
 export function mentionChoices(opts: {
 	/** Session doing the mentioning: excluded, and its group is the default scope. */
 	from?: string;
@@ -1993,6 +2020,10 @@ async function handle(
 		});
 	}
 
+	if (req.method === "GET" && url.pathname === "/api/questions") {
+		return sendJson(res, 200, questionChoices());
+	}
+
 	if (req.method === "GET" && url.pathname === "/api/mentions") {
 		return sendJson(
 			res,
@@ -2044,6 +2075,20 @@ async function handle(
 	if (req.method === "POST") {
 		const body = await readJson(req);
 		const route = url.pathname;
+		if (route === "/api/questions/answer") {
+			const { source, key, answer } = body as {
+				source?: string;
+				key?: string;
+				answer?: string;
+			};
+			if (!source || !key) throw new Error("source and key are required");
+			const text = String(answer ?? "").trim();
+			if (!text) throw new Error("an answer is required");
+			const q = answerByKey(source, key, text);
+			if (!q) throw new Error("that question is no longer waiting");
+			say("question-answered", { source, key });
+			return sendJson(res, 200, { ok: true, state: q.state });
+		}
 		if (route === "/api/send") {
 			const { id, text } = body as { id: string; text: string };
 			if (!id || !text?.trim()) throw new Error("id and text are required");

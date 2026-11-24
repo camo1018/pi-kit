@@ -189,6 +189,10 @@ test("a resolved record is neither listed nor counted", () => {
 // Guard against ever reading or writing the live queue again.
 
 test("the test harness never points at real state", () => {
-	const dir = process.env.JIRA_AUTOPILOT_STATE ?? "";
-	assert.ok(dir.startsWith(tmpdir()), `refusing to run against real state: ${dir}`);
+	// Every source the store reads, not just the first: a producer added to
+	// lib/questions.ts and forgotten here silently reads live state.
+	for (const k of ["JIRA_AUTOPILOT_STATE", "PR_AUTOPILOT_STATE"]) {
+		const dir = process.env[k] ?? "";
+		assert.ok(dir.startsWith(tmpdir()), `${k} points at real state: ${dir}`);
+	}
 });

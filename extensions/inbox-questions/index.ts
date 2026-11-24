@@ -23,143 +23,40 @@
  * jira-autopilot runner) and this list agree without sharing code.
  *
  * Ephemeral: answering a question removes it from the list immediately and the
- * record is deleted after `RETENTION_MS`, so a question is visible only while it
- * is genuinely waiting on you.
+ * record is deleted after the retention window, so a question is visible only
+ * while it is genuinely waiting on you.
  */
 
-import * as fs from "node:fs";
-import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { registerLoadedExtension } from "../../lib/loaded-extensions.ts";
 import { registerInboxHeaderProvider } from "../inbox/index.ts";
+import {
+	ensureDir,
+	openCount,
+	readQuestions,
+	writeAnswer,
+	type Question,
+} from "../../lib/questions.ts";
 import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 
-/** How long an answered question stays visible before its record is deleted. */
-const DEFAULT_RETENTION_MS = 60 * 60 * 1000; // 1 hour
-
-type QuestionState = "open" | "answered";
-
-interface Question {
-	key: string;
-	title: string;
-	asked: string;
-	decision: string;
-	why?: string;
-	context: string;
-	options: { id: string; text: string; tradeoff?: string }[];
-	recommendation?: string;
-	blockedOn?: string;
-	answer?: string;
-	answeredAt?: number;
-	state: QuestionState;
-	/** Which producer owns this record (set by readQuestions, not on disk). */
-	source?: string;
-	/** Absolute path of the record, so an answer writes back to the right dir. */
-	file?: string;
-}
-
-/**
- * Every producer that owns a question queue, in display order.
- *
- * Each unattended job keeps its own state dir, so a question can never be
- * answered against the wrong job (a Jira decision shown as a PR approval would
- * be actively dangerous). Adding a producer means adding one entry here.
- */
-interface QuestionSource {
-	/** Stable id, used to keep two jobs' keys from colliding. */
-	id: string;
-	dir: string;
-}
-
-function questionSources(): QuestionSource[] {
-	const home = process.env.HOME ?? ".";
-	const sources: QuestionSource[] = [
-		{
-			id: "jira",
-			dir: path.join(
-				process.env.JIRA_AUTOPILOT_STATE ?? path.join(home, ".local/state/jira-autopilot"),
-				"questions",
-			),
-		},
-		{
-			id: "pr",
-			dir: path.join(
-				process.env.PR_AUTOPILOT_STATE ?? path.join(home, ".local/state/pr-review-autopilot"),
-				"questions",
-			),
-		},
-	];
-	// Optional escape hatch: extra dirs, colon-separated, id = basename.
-	const extra = process.env.PI_QUESTIONS_DIRS;
-	if (extra) {
-		for (const d of extra.split(":").filter(Boolean)) {
-			sources.push({ id: path.basename(d) || "extra", dir: d });
-		}
-	}
-	return sources;
-}
-
-/** The legacy single-dir accessor, kept for `ensureDir` compatibility. */
-function questionsDir(): string {
-	return questionSources()[0].dir;
-}
-
-function ensureDir(): string {
-	const dir = questionsDir();
-	fs.mkdirSync(dir, { recursive: true });
-	return dir;
-}
-
-function readQuestions(): Question[] {
-	const out: Question[] = [];
-	const now = Date.now();
-	const retention = Number(
-		process.env.JIRA_AUTOPILOT_QUESTION_RETENTION_MS ?? DEFAULT_RETENTION_MS,
-	);
-	for (const src of questionSources()) {
-		let names: string[] = [];
-		try {
-			names = fs.readdirSync(src.dir).filter((n) => n.endsWith(".json"));
-		} catch {
-			continue; // a producer that has never asked anything
-		}
-		for (const name of names) {
-			const file = path.join(src.dir, name);
-			try {
-				const q = JSON.parse(fs.readFileSync(file, "utf-8")) as Question;
-				if (!q?.key) continue;
-				// Only "open" belongs in the list. "answered" stays briefly so the
-				// row flips to ✓ before expiring; "resolved" is the producer's
-				// bookkeeping that it has acted on the answer, and is not shown.
-				if (q.state !== "open" && q.state !== "answered") continue;
-				if (q.state === "answered" && q.answeredAt && now - q.answeredAt > retention) {
-					try {
-						fs.rmSync(file, { force: true });
-					} catch {
-						// best effort
-					}
-					continue;
-				}
-				// Tag the source so writeAnswer knows which dir to write back to,
-				// and prefix the key so two jobs cannot shadow each other.
-				out.push({ ...q, source: src.id, file });
-			} catch {
-				// unreadable/partial record — skip rather than break the list
-			}
-		}
-	}
-	// Open first (oldest asked first), then recently answered.
-	out.sort((a, b) => {
-		if (a.state !== b.state) return a.state === "open" ? -1 : 1;
-		return a.asked.localeCompare(b.asked);
-	});
-	return out;
-}
-
-function openCount(): number {
-	return readQuestions().filter((q) => q.state === "open").length;
-}
+// The storage layer lives in lib/questions.ts so orch-web can share it without
+// importing this file's TUI code. Re-exported here because the tests and the
+// README describe the extension as the owner of that behaviour.
+export {
+	ensureDir,
+	openCount,
+	questionSources,
+	questionsDir,
+	readQuestions,
+	wrap,
+	writeAnswer,
+} from "../../lib/questions.ts";
+export type {
+	Question,
+	QuestionOption,
+	QuestionState,
+	QuestionSource,
+} from "../../lib/questions.ts";
 
 function updateStatus(ctx: ExtensionContext): void {
 	const n = openCount();
@@ -494,71 +391,3 @@ async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Prom
 	}, opts);
 }
 
-/**
- * Record an answer on disk. The runner reads these records, so writing here is
- * what actually completes the loop; the list then re-reads and the row flips to
- * answered (and disappears from the open count immediately).
- */
-function writeAnswer(q: Question, answer: string): void {
-	// Write back to the record's OWN directory. Falling back to the jira dir
-	// would file a PR answer where the Jira runner reads it, which is exactly the
-	// cross-job confusion this multi-source design exists to prevent.
-	const dest = q.file ?? path.join(ensureDir(), `${q.key}.json`);
-	const { source: _s, file: _f, ...clean } = q;
-	const rec = { ...clean, state: "answered" as QuestionState, answer, answeredAt: Date.now() };
-	const tmp = `${dest}.tmp`;
-	fs.writeFileSync(tmp, JSON.stringify(rec, null, 1) + "\n");
-	fs.renameSync(tmp, dest);
-	// Keep the producer's markdown queue in step. `questions.md` is authoritative
-	// for sync, so an answer recorded only here would be reverted to open on the
-	// next pass — writing both sources means the answer survives either path.
-	recordAnswerInMarkdown(dest, q.key, answer);
-}
-
-/**
- * Mirror an answer into the markdown queue that sits beside the records
- * (`<state>/questions.md`, one dir up from `…/questions/`). Best effort: the
- * JSON record is the machine contract, this is for the human and for `sync`.
- */
-function recordAnswerInMarkdown(recordPath: string, key: string, answer: string): void {
-	try {
-		const md = path.join(path.dirname(path.dirname(recordPath)), "questions.md");
-		if (!fs.existsSync(md)) return;
-		const text = fs.readFileSync(md, "utf-8");
-		// Replace the placeholder inside this key's block only.
-		const head = `## ${key} `;
-		const start = text.indexOf(head);
-		if (start < 0) return;
-		const next = text.indexOf("\n## ", start + head.length);
-		const end = next < 0 ? text.length : next;
-		const block = text.slice(start, end);
-		if (!/^\*\*Answer:\*\*/m.test(block)) return;
-		const updated = block.replace(/^\*\*Answer:\*\*.*$/m, `**Answer:** ${answer}`);
-		if (updated === block) return;
-		const tmp = `${md}.tmp`;
-		fs.writeFileSync(tmp, text.slice(0, start) + updated + text.slice(end));
-		fs.renameSync(tmp, md);
-	} catch {
-		// Never fail an answer because the markdown mirror could not be written.
-	}
-}
-
-/** Small greedy wrapper so long context lines stay inside the panel. */
-function wrap(text: string, width = 76): string[] {
-	const words = text.split(/\s+/);
-	const out: string[] = [];
-	let cur = "";
-	for (const w of words) {
-		if (!cur.length) cur = w;
-		else if (cur.length + 1 + w.length <= width) cur += ` ${w}`;
-		else {
-			out.push(cur);
-			cur = w;
-		}
-	}
-	if (cur) out.push(cur);
-	return out;
-}
-
-// Re-exported for tests.
-export { readQuestions, openCount, wrap, writeAnswer };

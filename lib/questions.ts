@@ -1,0 +1,252 @@
+/**
+ * The question store shared by the `inbox-questions` extension and orch-web.
+ *
+ * A producer (jira-autopilot, pr-review-autopilot, …) writes one JSON record
+ * per question into its own state dir. Everything that *reads* or *answers* a
+ * question goes through here, so the TUI list and the phone agree on what is
+ * open and an answer always lands in the directory it came from.
+ *
+ * Deliberately free of pi/TUI imports: orch-web is a plain node daemon and
+ * must not pull an extension's rendering code (or the inbox) into its
+ * process.
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+/** How long an answered question stays visible before its record is deleted. */
+export const DEFAULT_RETENTION_MS = 60 * 60 * 1000; // 1 hour
+
+export type QuestionState = "open" | "answered";
+
+export interface QuestionOption {
+	id: string;
+	text: string;
+	tradeoff?: string;
+}
+
+export interface Question {
+	key: string;
+	title: string;
+	asked: string;
+	decision: string;
+	why?: string;
+	context: string;
+	options: QuestionOption[];
+	recommendation?: string;
+	blockedOn?: string;
+	answer?: string;
+	answeredAt?: number;
+	state: QuestionState;
+	/** Which producer owns this record (set by readQuestions, not on disk). */
+	source?: string;
+	/** Absolute path of the record, so an answer writes back to the right dir. */
+	file?: string;
+}
+
+/**
+ * Every producer that owns a question queue, in display order.
+ *
+ * Each unattended job keeps its own state dir, so a question can never be
+ * answered against the wrong job (a Jira decision shown as a PR approval would
+ * be actively dangerous). Adding a producer means adding one entry here.
+ */
+export interface QuestionSource {
+	/** Stable id, used to keep two jobs' keys from colliding. */
+	id: string;
+	dir: string;
+}
+
+export function questionSources(): QuestionSource[] {
+	const home = process.env.HOME ?? ".";
+	const sources: QuestionSource[] = [
+		{
+			id: "jira",
+			dir: path.join(
+				process.env.JIRA_AUTOPILOT_STATE ??
+					path.join(home, ".local/state/jira-autopilot"),
+				"questions",
+			),
+		},
+		{
+			id: "pr",
+			dir: path.join(
+				process.env.PR_AUTOPILOT_STATE ??
+					path.join(home, ".local/state/pr-review-autopilot"),
+				"questions",
+			),
+		},
+	];
+	// Optional escape hatch: extra dirs, colon-separated, id = basename.
+	const extra = process.env.PI_QUESTIONS_DIRS;
+	if (extra) {
+		for (const d of extra.split(":").filter(Boolean)) {
+			sources.push({ id: path.basename(d) || "extra", dir: d });
+		}
+	}
+	return sources;
+}
+
+/** The legacy single-dir accessor, kept for `ensureDir` compatibility. */
+export function questionsDir(): string {
+	return questionSources()[0].dir;
+}
+
+export function ensureDir(): string {
+	const dir = questionsDir();
+	fs.mkdirSync(dir, { recursive: true });
+	return dir;
+}
+
+export function readQuestions(): Question[] {
+	const out: Question[] = [];
+	const now = Date.now();
+	const retention = Number(
+		process.env.JIRA_AUTOPILOT_QUESTION_RETENTION_MS ?? DEFAULT_RETENTION_MS,
+	);
+	for (const src of questionSources()) {
+		let names: string[] = [];
+		try {
+			names = fs.readdirSync(src.dir).filter((n) => n.endsWith(".json"));
+		} catch {
+			continue; // a producer that has never asked anything
+		}
+		for (const name of names) {
+			const file = path.join(src.dir, name);
+			try {
+				const q = JSON.parse(fs.readFileSync(file, "utf-8")) as Question;
+				if (!q?.key) continue;
+				// Only "open" belongs in the list. "answered" stays briefly so the
+				// row flips to ✓ before expiring; "resolved" is the producer's
+				// bookkeeping that it has acted on the answer, and is not shown.
+				if (q.state !== "open" && q.state !== "answered") continue;
+				if (
+					q.state === "answered" &&
+					q.answeredAt &&
+					now - q.answeredAt > retention
+				) {
+					try {
+						fs.rmSync(file, { force: true });
+					} catch {
+						// best effort
+					}
+					continue;
+				}
+				// Tag the source so writeAnswer knows which dir to write back to,
+				// and prefix the key so two jobs cannot shadow each other.
+				out.push({ ...q, source: src.id, file });
+			} catch {
+				// unreadable/partial record — skip rather than break the list
+			}
+		}
+	}
+	// Open first (oldest asked first), then recently answered.
+	out.sort((a, b) => {
+		if (a.state !== b.state) return a.state === "open" ? -1 : 1;
+		return a.asked.localeCompare(b.asked);
+	});
+	return out;
+}
+
+export function openCount(): number {
+	return readQuestions().filter((q) => q.state === "open").length;
+}
+
+/**
+ * Record an answer on disk. The runner reads these records, so writing here is
+ * what actually completes the loop; the list then re-reads and the row flips to
+ * answered (and disappears from the open count immediately).
+ */
+export function writeAnswer(q: Question, answer: string): void {
+	// Write back to the record's OWN directory. Falling back to the jira dir
+	// would file a PR answer where the Jira runner reads it, which is exactly the
+	// cross-job confusion this multi-source design exists to prevent.
+	const dest = q.file ?? path.join(ensureDir(), `${q.key}.json`);
+	const { source: _s, file: _f, ...clean } = q;
+	const rec = {
+		...clean,
+		state: "answered" as QuestionState,
+		answer,
+		answeredAt: Date.now(),
+	};
+	const tmp = `${dest}.tmp`;
+	fs.writeFileSync(tmp, JSON.stringify(rec, null, 1) + "\n");
+	fs.renameSync(tmp, dest);
+	// Keep the producer's markdown queue in step. `questions.md` is authoritative
+	// for sync, so an answer recorded only here would be reverted to open on the
+	// next pass — writing both sources means the answer survives either path.
+	recordAnswerInMarkdown(dest, q.key, answer);
+}
+
+/**
+ * Mirror an answer into the markdown queue that sits beside the records
+ * (`<state>/questions.md`, one dir up from `…/questions/`). Best effort: the
+ * JSON record is the machine contract, this is for the human and for `sync`.
+ */
+function recordAnswerInMarkdown(
+	recordPath: string,
+	key: string,
+	answer: string,
+): void {
+	try {
+		const md = path.join(path.dirname(path.dirname(recordPath)), "questions.md");
+		if (!fs.existsSync(md)) return;
+		const text = fs.readFileSync(md, "utf-8");
+		// Replace the placeholder inside this key's block only.
+		const head = `## ${key} `;
+		const start = text.indexOf(head);
+		if (start < 0) return;
+		const next = text.indexOf("\n## ", start + head.length);
+		const end = next < 0 ? text.length : next;
+		const block = text.slice(start, end);
+		if (!/^\*\*Answer:\*\*/m.test(block)) return;
+		const updated = block.replace(
+			/^\*\*Answer:\*\*.*$/m,
+			`**Answer:** ${answer}`,
+		);
+		if (updated === block) return;
+		const tmp = `${md}.tmp`;
+		fs.writeFileSync(tmp, text.slice(0, start) + updated + text.slice(end));
+		fs.renameSync(tmp, md);
+	} catch {
+		// Never fail an answer because the markdown mirror could not be written.
+	}
+}
+
+/** Small greedy wrapper so long context lines stay inside a panel. */
+export function wrap(text: string, width = 76): string[] {
+	const words = text.split(/\s+/);
+	const out: string[] = [];
+	let cur = "";
+	for (const w of words) {
+		if (!cur.length) cur = w;
+		else if (cur.length + 1 + w.length <= width) cur += ` ${w}`;
+		else {
+			out.push(cur);
+			cur = w;
+		}
+	}
+	if (cur) out.push(cur);
+	return out;
+}
+
+/**
+ * Answer a question named by (source, key).
+ *
+ * Thin, guarded wrapper for callers that only have the wire values — a phone
+ * cannot hand back the `file` path, so the record is looked up by identity.
+ * Returns the answered record, or undefined when nothing open matched.
+ */
+export function answerByKey(
+	source: string,
+	key: string,
+	answer: string,
+): Question | undefined {
+	const q = readQuestions().find(
+		(x) => x.key === key && x.source === source,
+	);
+	if (!q) return undefined;
+	if (q.state !== "open") return q;
+	writeAnswer(q, answer);
+	return { ...q, state: "answered", answer, answeredAt: Date.now() };
+}

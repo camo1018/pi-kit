@@ -73,6 +73,7 @@ First connection triggers a macOS firewall prompt for `node` — **Allow**.
 | Insert a command | `/` at the start of the message |
 | Reference another session | `@` — the popup opens on the `@` itself (`@ot` → `@[<session-id>]`) |
 | Terminal | **☰** → Terminal (needs `--term`) |
+| Questions waiting on you | **❓ N** in the header, or **☰** → Questions |
 | Refresh | automatic; **⟳** forces it |
 
 ### Tool calls: shown or hidden
@@ -219,6 +220,30 @@ Desktop-only: **takeover**, **peek**, and **moving a session's directory**.
 Takeover hands a live session to a terminal window, which a phone has no
 equivalent of; the other two are file-relocation actions that want a
 filesystem picker.
+
+## Questions
+
+An unattended job that needs a decision raises a question and parks. The phone
+shows the same records the TUI's `/questions` list does — they come from the
+same store (`lib/questions.ts`), so the two fronts can never disagree about what
+is open, and an answer from either one lands in the record the producer polls.
+
+A **❓ N** button appears in the header when anything is open and disappears at
+zero — in the list header and in a session's header, since a question can be
+raised while you are mid-transcript and the session overlay covers the list.
+Tapping it opens a full screen with one card per question: which producer asked,
+the decision, why it matters, the context, the options with their trade-offs,
+and the recommended pick. Tap an option to answer with it, or **Answer in my own
+words…** for anything the options do not cover — free text is always offered,
+because a question may list no options at all.
+
+Answered questions flip to ✓ and linger for the retention window
+(`JIRA_AUTOPILOT_QUESTION_RETENTION_MS`, default 1 hour) so you can see what you
+just decided, then disappear.
+
+Answering a question is what *kicks the next run*: the producer reads the record
+on its next tick. So the answer has to be complete, not a note to self — there
+is no human on the other end to interpret it.
 
 ## Final answer
 
@@ -370,6 +395,7 @@ extensions/orch-web/
   public/terminal.html          the terminal client (xterm.js, still no build)
   public/vendor/                vendored xterm.js / addon-fit.js / xterm.css
   server.test.ts                tests: tail parsing, live items, hide, models
+  questions.test.ts             tests: the question store over HTTP-facing helpers
   terminal.test.ts              tests: ring, resume, replace, reap, off-by-default
 lib/session-clone.ts            clone a session file (shared with the inbox)
 scripts/orch-web.sh             launcher (resolves pi's node_modules)

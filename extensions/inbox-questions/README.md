@@ -60,6 +60,12 @@ from so an answer is written back to the directory it belongs to — a PR answer
 must never land in the Jira directory, where a different runner would read
 "approve with nits" as a design decision.
 
+The storage layer itself lives in `lib/questions.ts`, not here. This file keeps
+the TUI rendering (the list, the answer-mode state machine, the footer status);
+the reading/answering half is shared with **orch-web**, which is a plain node
+daemon and must not import an extension's TUI code. Anything that changes what a
+question *is* changes `lib/questions.ts` once, for both front ends.
+
 | Source id | Directory | Env override |
 |---|---|---|
 | `jira` | `~/.local/state/jira-autopilot/questions/` | `JIRA_AUTOPILOT_STATE` |
@@ -105,15 +111,18 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-21 tests across three files:
+35 tests across five files:
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
   corrupt-record tolerance, wrapping, and the two answer-write invariants.
+- `answer-modes.test.ts` — the answer-mode state machine (list/option/text).
 - `header-provider.test.ts` — registration, replace-by-id, no-segment when null,
   throw containment.
 - `quit-claim.test.ts` — the `q` precedence rules (ctrl+c, search, no-addon,
   declining and throwing providers).
+- `sync.test.ts` — the markdown mirror, against the real `inbox_sync.py`.
 
 The load-bearing ones are ablation-verified: writing an answer without flipping
 `state` reddens the two answer tests, and dropping the search-query guard reddens
-the `q` precedence test.
+the `q` precedence test. `sync.test.ts` needs the autopilot config installed, so
+it fails (rather than skips) on a machine without it.
