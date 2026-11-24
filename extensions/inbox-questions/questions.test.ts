@@ -129,8 +129,8 @@ test("questions from both producers are read, and each carries its source", () =
 	rmSync(jiraDir, { recursive: true, force: true });
 	rmSync(prDir, { recursive: true, force: true });
 
-	writeAt(home, "questions", "TICKET-9.json", {
-		key: "TICKET-9", title: "j", asked: "1", decision: "jd", context: "c",
+	writeAt(home, "questions", "PROJ-9.json", {
+		key: "PROJ-9", title: "j", asked: "1", decision: "jd", context: "c",
 		options: [], state: "open",
 	});
 	writeAt(prHome, "questions", "example-repo#278.json", {
@@ -141,7 +141,7 @@ test("questions from both producers are read, and each carries its source", () =
 	const got = readQuestions();
 	assert.equal(got.length, 2);
 	const byKey = Object.fromEntries(got.map((q) => [q.key, q]));
-	assert.equal(byKey["TICKET-9"].source, "jira");
+	assert.equal(byKey["PROJ-9"].source, "jira");
 	assert.equal(byKey["example-repo#278"].source, "pr");
 	assert.equal(openCount(), 2);
 });
