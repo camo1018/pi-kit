@@ -380,8 +380,12 @@
   <div id="queueBox" class="queue hidden"></div>
   <div id="comp" class="comp hidden"></div>
   <footer>
+    <!-- No `name`, and every autofill hint off: iOS offers contact / address
+         QuickType suggestions for a bare textarea, which is wrong for a chat
+         composer and covers the transcript. -->
     <textarea id="input" rows="1" placeholder="Message…"
-      enterkeyhint="enter"></textarea>
+      autocomplete="off" autocorrect="off" autocapitalize="sentences"
+      spellcheck="false" enterkeyhint="enter"></textarea>
     <button class="primary" id="send">Send</button>
   </footer>
 </section>
@@ -1550,6 +1554,14 @@
     if (type) n.type = type;
     if (placeholder) n.placeholder = placeholder;
     if (value != null) n.value = value;
+    // Same reason as the composer: without an explicit `autocomplete="off"`
+    // iOS treats these as free-form personal data and offers contact / address
+    // QuickType suggestions. Whitespace is meaningful here (a name can have a
+    // space, a path must not be "corrected"), so no autocapitalise either.
+    n.setAttribute("autocomplete", "off");
+    n.autocorrect = "off";
+    n.autocapitalize = "off";
+    n.spellcheck = false;
     // iOS zooms the page on a <16px input; keep the font explicit.
     n.style.fontSize = "16px";
     parent.append(n);
