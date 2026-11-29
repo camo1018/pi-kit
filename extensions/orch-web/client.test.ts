@@ -55,3 +55,59 @@ test("every sheet field built by field() opts out of autofill", () => {
 	assert.match(body, /autocapitalize = "off"/);
 	assert.match(body, /spellcheck = false/);
 });
+
+/**
+ * The status dot: a fixed 8x8 circle whose colour alone carries the row state.
+ *
+ * Its class list is built from the row's own state/status strings, so those
+ * tokens share this stylesheet's namespace. A zero-message session reports the
+ * status `empty`, and as a bare class that matched the list's `.empty`
+ * placeholder rule (`padding: 40px 20px`). Under the global border-box that
+ * padding grew the 8px circle into a 40x80 grey ellipse -- two such rows showed
+ * up in the inbox as tall grey ovals. Two guards are asserted here because
+ * either one alone is not enough: the rule's own box must outrank a later
+ * single-class rule, and the state tokens must not be able to reach one.
+ */
+const dotRule = /\.row \.dot\s*\{([^}]*)\}/.exec(html);
+const dotClassBody = /const dotClass = \(row\) =>[\s\S]*?\.join\(" "\);/
+	.exec(html);
+
+test("the dot rule pins its box so a colliding rule cannot stretch it", () => {
+	assert.ok(dotRule, "the `.row .dot` rule is gone from public/index.html");
+	const body = dotRule[1];
+	// Padding is what `.empty` added; without it a stray match is harmless.
+	assert.match(body, /padding:\s*0\b/);
+	assert.match(body, /width:\s*8px/);
+	assert.match(body, /height:\s*8px/);
+	// flex-basis, not just flex-grow: `flex: 0 0 auto` lets the box grow.
+	assert.match(body, /flex:\s*0 0 8px/);
+});
+
+test("the dot rule outranks the single-class placeholder it collided with", () => {
+	// Specificity is the actual guard: `.row .dot` (0,2,0) beats `.empty`
+	// (0,1,0) regardless of which rule comes later in the file. If the sizing
+	// ever drifts back to a bare `.dot`, a later single-class rule wins again.
+	assert.match(html, /\.empty\s*\{[^}]*padding:/, "the .empty rule changed");
+	assert.match(html, /\.row \.dot\s*\{/);
+	assert.doesNotMatch(
+		html,
+		/^[ \t]*\.dot[ \t]*\{/m,
+		"a bare `.dot` rule is back; the sizing must stay `.row .dot`",
+	);
+});
+
+test("dot state classes are namespaced, so row state cannot match a layout rule", () => {
+	assert.ok(dotClassBody, "dotClass() is gone from public/index.html");
+	// Every emitted token must be prefixed `s-`; an unprefixed `empty` is the bug.
+	assert.match(dotClassBody[0], /`s-\$\{token\}`/);
+	// And the stylesheet must colour those namespaced classes.
+	for (const state of [
+		"your-turn", "working", "queued", "error", "stalled", "aborted", "unread",
+	]) {
+		assert.match(
+			html,
+			new RegExp(`\\.dot\\.s-${state}\\b`),
+			`no .dot.s-${state} colour rule`,
+		);
+	}
+});

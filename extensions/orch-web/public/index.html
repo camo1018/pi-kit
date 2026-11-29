@@ -64,8 +64,20 @@
     padding: 11px 14px; border-bottom: 1px solid var(--line);
   }
   .row:active { background: var(--panel); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; flex: 0 0 auto;
-    background: var(--dim); }
+  /* Size is pinned on every axis, and the state classes are namespaced `s-*`
+     (see dotClass below). Both matter because the dot's class list is built
+     from the row's own state/status strings, which therefore share this
+     stylesheet's namespace. A row with no messages reports the status
+     `empty`; as a bare class that matched the list's `.empty` placeholder
+     rule (`padding: 40px 20px`), which under the global border-box turned the
+     8px circle into a 40x80 grey ellipse.
+
+     The selector is `.row .dot`, not `.dot`, on purpose: at two classes it
+     outranks any single-class rule in this file, so a later `.empty`-style
+     rule cannot reintroduce the padding even if a state token ever collides
+     again. Same-source-order ties are what made this a 40x80 box. */
+  .row .dot { flex: 0 0 8px; width: 8px; height: 8px; padding: 0;
+    border-radius: 50%; margin-top: 7px; background: var(--dim); }
   /* The rules below all have the same specificity, so WHICH STATE WINS IS
      SOURCE ORDER. Ordered least to most urgent:
        your-turn/aborted  -> unread -> working/queued -> error/stalled
@@ -74,12 +86,12 @@
      run still wins over unread, since working/queued says it is moving without
      you. Red stays last: an errored or stalled run is the one state that must
      not be quietened by "you have not read this yet". */
-  .dot.your-turn { background: var(--you); }
-  .dot.aborted { background: var(--dim); }
-  .dot.unread { background: var(--unread); }
-  .dot.working { background: var(--work); animation: pulse 1.6s infinite; }
-  .dot.queued { background: var(--work); opacity: .55; }
-  .dot.error, .dot.stalled { background: var(--err); }
+  .dot.s-your-turn { background: var(--you); }
+  .dot.s-aborted { background: var(--dim); }
+  .dot.s-unread { background: var(--unread); }
+  .dot.s-working { background: var(--work); animation: pulse 1.6s infinite; }
+  .dot.s-queued { background: var(--work); opacity: .55; }
+  .dot.s-error, .dot.s-stalled { background: var(--err); }
   @keyframes pulse { 50% { opacity: .35; } }
   .body { flex: 1; min-width: 0; }
   .title { font-weight: 550; overflow: hidden; text-overflow: ellipsis;
@@ -570,9 +582,16 @@
     if (row.status === "aborted") return "aborted";
     return "";
   };
+  // The dot's state classes are namespaced `s-*`. The tokens come from the
+  // row's own state/status strings, so an unprefixed one lands in this
+  // stylesheet's namespace: `empty` (a row with no messages) matched the
+  // list's `.empty` placeholder rule and stretched the dot. A token with no
+  // `s-` rule falls through to the default grey dot, which is what a row with
+  // no state should look like anyway.
   const dotClass = (row) =>
     [row.state || row.status || "", row.unread ? "unread" : ""]
       .filter(Boolean)
+      .map((token) => `s-${token}`)
       .join(" ");
 
   // ── list ──────────────────────────────────────────────────────────
