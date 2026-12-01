@@ -34,6 +34,7 @@ import {
 	ensureDir,
 	openCount,
 	readQuestions,
+	wrap,
 	writeAnswer,
 	type Question,
 } from "../../lib/questions.ts";
@@ -266,8 +267,27 @@ export function feedAnswer(
 }
 
 
+/**
+ * Clamp a scroll offset for a `total`-line body shown in a `height`-line window.
+ * Kept pure so the window maths is testable without a TUI terminal.
+ */
+export function scrollWindow(total: number, height: number, scroll: number) {
+	const h = Math.max(1, Math.floor(height));
+	const max = Math.max(0, total - h);
+	const raw = Number.isFinite(scroll) ? Math.floor(scroll) : 0;
+	const s = Math.min(Math.max(0, raw), max);
+	return {
+		scroll: s,
+		start: s,
+		end: Math.min(total, s + h),
+		max,
+		/** Percentage of the body past the bottom of the window; 100% when it fits. */
+		pct: total > h ? Math.round(((s + h) / total) * 100) : 100,
+	};
+}
+
 /** One pass of the list UI; resolves with an answer action or undefined to close. */
-async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Promise<ScreenAction> {
+export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Promise<ScreenAction> {
 	// The inbox is itself a full-screen overlay in orchestrator mode, so a plain
 	// `ui.custom()` screen renders UNDERNEATH it and never becomes visible. Match
 	// the inbox's own presentation: an overlay that covers the same area.
@@ -283,12 +303,25 @@ async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Prom
 
 	return ctx.ui.custom<ScreenAction>((tui, theme, _kb, done) => {
 		let selected = 0;
+		// Top line of the window into the body. A long question (context + options +
+		// recommendation) is taller than the screen, and the overlay does not scroll
+		// by itself, so the view keeps its own window or the answer is cut off.
+		let scroll = 0;
 		const open = items.filter((q) => q.state === "open");
 		const answered = items.filter((q) => q.state === "answered");
 		const rows = [...open, ...answered];
 
-		const lines = () => {
+		/** Visible body height: the overlay covers the screen minus our footer row. */
+		const bodyH = () => Math.max(4, (tui.terminal?.rows ?? 30) - 2);
+
+		/**
+		 * Build the whole list view as lines. `detailStart` is the index where the
+		 * selected question's detail block begins, which is what auto-scroll targets.
+		 */
+		const build = () => {
 			const out: string[] = [];
+			let detailStart = 0;
+			let selLine = 0;
 			const w = 78;
 			const bar = theme.fg("accent", "─".repeat(w));
 			out.push(bar);
@@ -299,6 +332,7 @@ async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Prom
 			if (!rows.length) out.push(theme.fg("dim", " Nothing waiting on you."));
 			rows.forEach((q, i) => {
 				const isSel = i === selected;
+				if (isSel) selLine = out.length;
 				const mark = q.state === "open" ? theme.fg("warning", "●") : theme.fg("success", "✓");
 				const label = ` ${mark} ${q.key} — ${q.title}`;
 				out.push(isSel
@@ -307,6 +341,7 @@ async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Prom
 			});
 			const sel = rows[selected];
 			if (sel) {
+				detailStart = out.length;
 				out.push("");
 				out.push(theme.fg("accent", ` ${sel.key}`));
 				out.push(` ${theme.bold("Decision:")} ${sel.decision}`);
@@ -331,7 +366,14 @@ async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Prom
 					out.push(theme.fg("dim", " a answer · o pick an option · ↑↓ move · esc close"));
 				}
 			}
-			return out;
+			return { lines: out, detailStart, selLine };
+		};
+
+		/** Re-clamp the scroll offset against the current body. */
+		const clamp = (total: number) => {
+			const win = scrollWindow(total, bodyH(), scroll);
+			scroll = win.scroll;
+			return win;
 		};
 
 		// Two modes, both handled by THIS component. Nested dialogs (`ctx.ui.input`,
@@ -366,10 +408,58 @@ async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Prom
 		};
 
 		return {
-			render: () => (st.mode === "list" ? lines() : renderAnswerPrompt()),
+			render: (width: number) => {
+				if (st.mode !== "list") return renderAnswerPrompt();
+				const body = build();
+				const win = clamp(body.lines.length);
+				const visible = body.lines.slice(win.scroll, win.scroll + bodyH());
+				const pos = win.max > 0 ? theme.fg("dim", `  ${win.pct}%`) : "";
+				const foot = theme.fg(
+					"dim",
+					" ↑↓ select · PgUp/PgDn scroll · g/G top/end · a answer · o option · esc close",
+				) + pos;
+				return [...visible, foot].map((l) => truncateToWidth(l, width));
+			},
 			invalidate: () => {},
+			/** Terminal mouse wheel scrolls the same window as PgUp/PgDn. */
+			handleMouse: (e: any) => {
+				if (e?.type !== "wheel" || !e.wheelDelta || st.mode !== "list") return undefined;
+				scroll += e.wheelDelta;
+				clamp(build().lines.length);
+				tui.requestRender();
+				return { handled: true };
+			},
 			handleInput: (data: string) => {
 				const cur = rows[selected];
+				// Scrolling is a view concern, so it is handled before the answer
+				// reducer runs (which would otherwise swallow the key in list mode).
+				if (st.mode === "list") {
+					const page = Math.max(1, bodyH() - 1);
+					const total = build().lines.length;
+					if (matchesKey(data, Key.pageDown) || matchesKey(data, Key.ctrl("d")) || data === " ") {
+						scroll += page;
+						clamp(total);
+						tui.requestRender();
+						return;
+					}
+					if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.ctrl("u"))) {
+						scroll -= page;
+						clamp(total);
+						tui.requestRender();
+						return;
+					}
+					if (matchesKey(data, Key.home) || data === "g") {
+						scroll = 0;
+						tui.requestRender();
+						return;
+					}
+					if (matchesKey(data, Key.end) || data === "G") {
+						scroll = Number.MAX_SAFE_INTEGER;
+						clamp(total);
+						tui.requestRender();
+						return;
+					}
+				}
 				const step = feedAnswer(st, data, {
 					canAnswer: !!cur && cur.state === "open",
 					optionCount: cur?.options.length ?? 0,
@@ -385,6 +475,21 @@ async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Prom
 				}
 				if (step.move === "up") selected = Math.max(0, selected - 1);
 				else if (step.move === "down") selected = Math.min(rows.length - 1, selected + 1);
+				if (step.move) {
+					// Follow the selection. When the whole body does not fit, put the
+					// selected row at the top so the detail below it fills the window and
+					// the rest is one PgDn away; otherwise keep the row merely visible.
+					const body = build();
+					const win = clamp(body.lines.length);
+					if (body.lines.length - body.selLine > bodyH()) {
+						scroll = Math.min(body.selLine, win.max);
+					} else if (body.selLine < scroll) {
+						scroll = body.selLine;
+					} else if (body.selLine >= scroll + bodyH()) {
+						scroll = body.selLine - bodyH() + 1;
+					}
+					clamp(body.lines.length);
+				}
 				tui.requestRender();
 			},
 		};

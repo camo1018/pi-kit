@@ -84,3 +84,35 @@ test("up/down in list mode report a move instead of being swallowed", () => {
 	assert.equal(feedAnswer(list(), "k", CAN).move, "up");
 	assert.equal(feedAnswer(list(), "j", CAN).move, "down");
 });
+
+// --- scroll window (the answer body must not be cut off at the bottom) -------
+
+const { scrollWindow } = await import("./index.ts");
+
+test("scrollWindow: a body shorter than the viewport needs no scrolling", () => {
+	const win = scrollWindow(5, 10, 0);
+	assert.equal(win.max, 0);
+	assert.equal(win.scroll, 0);
+	assert.deepEqual([win.start, win.end], [0, 5], "clamped to the real line count");
+	assert.equal(win.pct, 100);
+});
+
+test("scrollWindow: scrolling past the end stops at the last full window", () => {
+	const win = scrollWindow(100, 10, 95);
+	assert.equal(win.scroll, 90, "max = total - height");
+	assert.deepEqual([win.start, win.end], [90, 100], "end of the body is visible");
+	assert.equal(win.pct, 100);
+});
+
+test("scrollWindow: negative offsets clamp to the top", () => {
+	const win = scrollWindow(100, 10, -5);
+	assert.equal(win.scroll, 0);
+	assert.equal(win.pct, 10);
+});
+
+test("scrollWindow: degenerate heights/values do not produce a broken window", () => {
+	assert.equal(scrollWindow(0, 0, 0).max, 0);
+	const one = scrollWindow(100, 0, 3);
+	assert.deepEqual([one.start, one.end], [3, 4], "height floors at 1 line");
+	assert.equal(scrollWindow(100, 10, NaN).scroll, 0, "NaN offset reads as top");
+});

@@ -19,7 +19,9 @@ inbox now provides for addons (`registerInboxHeaderProvider`, see below).
 |---|---|
 | Open the list | `/questions` or `ctrl+shift+q` |
 | Open the list from the inbox | `q` (when questions are open) |
-| Move | `↑` `↓` / `j` `k` |
+| Move between questions | `↑` `↓` / `j` `k` |
+| Scroll the answer | `PgUp`/`PgDn`, `ctrl+u`/`ctrl+d`, mouse wheel |
+| Jump to top / end of the answer | `g` / `G` |
 | Answer with free text | `a` |
 | Pick an option (menu) | `o` |
 | Answer with option N | `1`–`9` |
@@ -111,11 +113,16 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-35 tests across five files:
+41 tests across six files (plus 2 sync tests that skip unless `INBOX_SYNC`
+is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
   corrupt-record tolerance, wrapping, and the two answer-write invariants.
-- `answer-modes.test.ts` — the answer-mode state machine (list/option/text).
+- `answer-modes.test.ts` — the answer-mode state machine (list/option/text) and
+  the `scrollWindow` maths.
+- `scroll.test.ts` — a question taller than the terminal: the bottom of the
+  answer must be reachable by scrolling, the pane never renders more lines than
+  the terminal has, and `q` still closes.
 - `header-provider.test.ts` — registration, replace-by-id, no-segment when null,
   throw containment.
 - `quit-claim.test.ts` — the `q` precedence rules (ctrl+c, search, no-addon,
