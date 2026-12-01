@@ -1,10 +1,12 @@
 /**
  * The question store shared by the `inbox-questions` extension and orch-web.
  *
- * A producer (jira-autopilot, pr-review-autopilot, …) writes one JSON record
- * per question into its own state dir. Everything that *reads* or *answers* a
- * question goes through here, so the TUI list and the phone agree on what is
- * open and an answer always lands in the directory it came from.
+ * A producer (jira-autopilot, pr-review-autopilot, pr-self-autopilot …)
+ * writes one JSON record per question into its own state dir. Everything that
+ * *reads*
+ * or *answers* a question goes through here, so the TUI list and the phone
+ * agree on what is open and an answer always lands in the directory it came
+ * from.
  *
  * Deliberately free of pi/TUI imports: orch-web is a plain node daemon and
  * must not pull an extension's rendering code (or the inbox) into its
@@ -73,6 +75,14 @@ export function questionSources(): QuestionSource[] {
 			dir: path.join(
 				process.env.PR_AUTOPILOT_STATE ??
 					path.join(home, ".local/state/pr-review-autopilot"),
+				"questions",
+			),
+		},
+		{
+			id: "self",
+			dir: path.join(
+				process.env.SELF_AUTOPILOT_STATE ??
+					path.join(home, ".local/state/pr-self-autopilot"),
 				"questions",
 			),
 		},
@@ -211,6 +221,30 @@ function recordAnswerInMarkdown(
 	} catch {
 		// Never fail an answer because the markdown mirror could not be written.
 	}
+}
+
+/**
+ * Wrap a multi-paragraph block for a full view: newlines survive as paragraph
+ * breaks, so a description that arrived with structure still reads as prose
+ * instead of collapsing into one grey slab.
+ */
+export function wrapBlock(text: string, width = 76): string[] {
+	const w = Math.max(8, Math.floor(width));
+	const out: string[] = [];
+	for (const para of String(text ?? "").split(/\r?\n/)) {
+		if (!para.trim()) {
+			// Collapse leading/duplicate blank lines; keep one between paragraphs.
+			if (out.length && out[out.length - 1] !== "") out.push("");
+			continue;
+		}
+		for (const ln of wrap(para, w)) {
+			// A description can carry a long unbroken token (an identifier, a path, a
+			// URL). `wrap` cannot split inside a word, so hard-break it here: the full
+			// view exists precisely because clipping hid this text.
+			for (let i = 0; i < ln.length; i += w) out.push(ln.slice(i, i + w));
+		}
+	}
+	return out;
 }
 
 /** Small greedy wrapper so long context lines stay inside a panel. */

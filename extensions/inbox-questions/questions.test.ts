@@ -8,8 +8,13 @@ const home = mkdtempSync(join(tmpdir(), "pi-questions-"));
 const oldState = process.env.JIRA_AUTOPILOT_STATE;
 process.env.JIRA_AUTOPILOT_STATE = home;
 process.env.PR_AUTOPILOT_STATE = join(home, "pr");
+// The `self` producer is read by the same store, so it must be isolated too:
+// without this the first "empty list" test counts the user's live questions.
+process.env.SELF_AUTOPILOT_STATE = join(home, "self");
 
-const { readQuestions, openCount, wrap, writeAnswer } = await import("./index.ts");
+const { readQuestions, openCount, wrap, wrapBlock, writeAnswer } = await import(
+	"./index.ts",
+);
 
 after(() => {
 	if (oldState === undefined) delete process.env.JIRA_AUTOPILOT_STATE;
@@ -63,6 +68,25 @@ test("wrap keeps lines within the width", () => {
 	const lines = wrap("a ".repeat(120).trim(), 20);
 	assert.ok(lines.length > 1);
 	for (const l of lines) assert.ok(l.length <= 20, `too long: ${l.length}`);
+});
+
+test("wrapBlock keeps paragraph breaks and stays within the width", () => {
+	const src = "first line\n\nsecond paragraph that is long enough to wrap " + "x ".repeat(40);
+	const lines = wrapBlock(src, 20);
+	for (const l of lines) assert.ok(l.length <= 20, `too long: ${l.length}`);
+	const blank = lines.indexOf("");
+	assert.ok(blank > 0, "the blank line between paragraphs survives");
+	assert.match(lines.slice(0, blank).join(" "), /^first line$/);
+});
+
+test("wrapBlock hard-breaks a single unbroken token so nothing is clipped", () => {
+	// A long identifier cannot be split at a space; the full view must break it
+	// rather than hand the renderer a line it will truncate away.
+	const token = "a".repeat(90);
+	const lines = wrapBlock(token, 20);
+	assert.ok(lines.length >= 5, `expected >=5 lines, got ${lines.length}`);
+	for (const l of lines) assert.ok(l.length <= 20, `too long: ${l.length}`);
+	assert.equal(lines.join(""), token, "and the text is preserved whole");
 });
 
 // ── answering ────────────────────────────────────────────────────────────────
@@ -174,6 +198,68 @@ test("writeAnswer writes back to the record's OWN directory, not the jira dir", 
 	assert.deepEqual(jiraFiles, [], "no PR answer may be filed under the jira producer");
 });
 
+
+// ---- third producer: pr-self-autopilot ------------------------------------
+// This job asks "please re-authenticate" style questions, which a blocking run
+// depends on. Its answers must land in its own dir: a "done, re-authenticated"
+// answer filed under the review job would leave the stuck run permanently stuck.
+
+const selfHome = mkdtempSync(join(tmpdir(), "pi-questions-self-"));
+const oldSelfState = process.env.SELF_AUTOPILOT_STATE;
+process.env.SELF_AUTOPILOT_STATE = selfHome;
+
+after(() => {
+	if (oldSelfState === undefined) delete process.env.SELF_AUTOPILOT_STATE;
+	else process.env.SELF_AUTOPILOT_STATE = oldSelfState;
+	rmSync(selfHome, { recursive: true, force: true });
+});
+
+function clearAllQueues() {
+	for (const d of [join(home, "questions"), join(prHome, "questions"),
+		join(selfHome, "questions")]) {
+		rmSync(d, { recursive: true, force: true });
+	}
+}
+
+test("pr-self-autopilot questions are read and tagged source=self", () => {
+	clearAllQueues();
+	writeAt(selfHome, "questions", "auth-token.json", {
+		key: "auth-token", title: "Token expired", asked: "1",
+		decision: "re-authenticate", context: "c", options: [],
+		state: "open", kind: "blocking",
+	});
+
+	const got = readQuestions();
+	assert.equal(got.length, 1);
+	assert.equal(got[0].source, "self");
+	assert.equal(openCount(), 1);
+});
+
+test("answering a self question writes to its dir, not the pr or jira dir", () => {
+	clearAllQueues();
+	writeAt(selfHome, "questions", "auth-token.json", {
+		key: "auth-token", title: "t", asked: "1", decision: "d",
+		context: "c", options: [{ id: "A", text: "Done" }], state: "open",
+	});
+	const q = readQuestions().find((x) => x.key === "auth-token");
+	assert.ok(q, "question should be readable");
+	writeAnswer(q, "A");
+
+	const rec = JSON.parse(readFileSync(join(selfHome, "questions", "auth-token.json"), "utf-8"));
+	assert.equal(rec.state, "answered");
+	assert.equal(rec.answer, "A");
+	assert.notEqual(rec.source, "self", "the transient source tag must not be persisted");
+	for (const [label, base] of [["jira", home], ["pr", prHome]] as const) {
+		let files: string[] = [];
+		try {
+			files = readdirSync(join(base, "questions")).filter((n) => n.endsWith(".json"));
+		} catch {
+			files = [];
+		}
+		assert.deepEqual(files, [], `a self answer may not be filed under ${label}`);
+	}
+});
+
 test("a resolved record is neither listed nor counted", () => {
 	const prDir = join(prHome, "questions");
 	rmSync(prDir, { recursive: true, force: true });
@@ -191,7 +277,11 @@ test("a resolved record is neither listed nor counted", () => {
 test("the test harness never points at real state", () => {
 	// Every source the store reads, not just the first: a producer added to
 	// lib/questions.ts and forgotten here silently reads live state.
-	for (const k of ["JIRA_AUTOPILOT_STATE", "PR_AUTOPILOT_STATE"]) {
+	for (const k of [
+		"JIRA_AUTOPILOT_STATE",
+		"PR_AUTOPILOT_STATE",
+		"SELF_AUTOPILOT_STATE",
+	]) {
 		const dir = process.env[k] ?? "";
 		assert.ok(dir.startsWith(tmpdir()), `${k} points at real state: ${dir}`);
 	}

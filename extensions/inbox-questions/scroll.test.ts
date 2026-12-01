@@ -98,3 +98,55 @@ test("q closes the screen instead of being swallowed by scrolling", async () => 
 	s.input("q");
 	assert.equal(await s.result, undefined);
 });
+
+// --- the full description view (`v`) ---------------------------------------
+// The list clips `decision` to one line (that is the point of the list). `v` is
+// the way to read the whole thing, so it must show every word of it.
+
+function clippedQuestion() {
+	const tail = "this tail is what the list cuts off";
+	return longQuestion({
+		decision: `A single very long sentence about the WHAT that runs well past the width ${tail}`,
+		context: "short context",
+		recommendation: "A",
+	});
+}
+
+/** Join the on-screen body across scroll positions, so nothing hidden counts. */
+async function readAll(s: Awaited<ReturnType<typeof openScreen>>) {
+	const seen: string[] = [body(s.render())];
+	for (let i = 0; i < 12; i++) {
+		s.input("\u001b[6~");
+		seen.push(body(s.render()));
+	}
+	return seen.join("\n");
+}
+
+test("the list clips the decision, and v shows all of it", async () => {
+	const s = await openScreen([clippedQuestion()], 20);
+	assert.match(body(s.render()), /Decision:/);
+	assert.doesNotMatch(body(s.render()), /cuts off/, "the list clips it by design");
+
+	s.input("v");
+	const full = await readAll(s);
+	assert.match(full, /this tail is what the list cuts off/, "v reveals the whole WHAT");
+	assert.match(full, /Description:/, "and labels the description");
+});
+
+test("v is a reading mode: q returns to the list instead of closing", async () => {
+	const s = await openScreen([clippedQuestion()], 20);
+	s.input("v");
+	s.input("q");
+	const shown = body(s.render());
+	assert.match(shown, /Questions/, "back on the list");
+	assert.match(shown, /a answer/, "with the list key hints");
+});
+
+test("the detail view never renders more lines than the terminal has", async () => {
+	const s = await openScreen([clippedQuestion()], 20);
+	s.input("v");
+	for (let i = 0; i < 10; i++) {
+		assert.ok(s.render().length <= 20, `rendered ${s.render().length} lines`);
+		s.input("\u001b[6~");
+	}
+});

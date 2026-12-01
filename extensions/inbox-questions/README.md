@@ -22,10 +22,21 @@ inbox now provides for addons (`registerInboxHeaderProvider`, see below).
 | Move between questions | `↑` `↓` / `j` `k` |
 | Scroll the answer | `PgUp`/`PgDn`, `ctrl+u`/`ctrl+d`, mouse wheel |
 | Jump to top / end of the answer | `g` / `G` |
+| Read the full question (`v` view) | `v` (then `esc`/`v`/`q` to go back) |
 | Answer with free text | `a` |
 | Pick an option (menu) | `o` |
 | Answer with option N | `1`–`9` |
 | Close | `esc` or `q` |
+
+### The full view (`v`)
+
+The list clips the decision line to one row, because its job is picking a
+question, not reading it. A long description therefore looks cut off — that is
+deliberate, and `v` is the way to read it. The full view re-wraps everything to
+the panel width and labels each part (`Why:`, `Description:`, `Options:`,
+`My pick:`), so nothing is elided. It is a reading mode: `v`, `esc` and `q` all
+return to the list rather than closing the screen, and `PgUp`/`PgDn`/`g`/`G`/
+mouse wheel page it independently of the list's own scroll position.
 
 Two places surface it:
 
@@ -72,6 +83,7 @@ question *is* changes `lib/questions.ts` once, for both front ends.
 |---|---|---|
 | `jira` | `~/.local/state/jira-autopilot/questions/` | `JIRA_AUTOPILOT_STATE` |
 | `pr` | `~/.local/state/pr-review-autopilot/questions/` | `PR_AUTOPILOT_STATE` |
+| `self` | `~/.local/state/pr-self-autopilot/questions/` | `SELF_AUTOPILOT_STATE` |
 | any | colon-separated extra dirs | `PI_QUESTIONS_DIRS` |
 
 A source whose directory does not exist simply contributes nothing, so a producer
@@ -113,16 +125,19 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-41 tests across six files (plus 2 sync tests that skip unless `INBOX_SYNC`
+50 tests across six files (plus 2 sync tests that skip unless `INBOX_SYNC`
 is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
-  corrupt-record tolerance, wrapping, and the two answer-write invariants.
-- `answer-modes.test.ts` — the answer-mode state machine (list/option/text) and
-  the `scrollWindow` maths.
+  corrupt-record tolerance, wrapping (including `wrapBlock` paragraph breaks and
+  hard-breaking an over-long token), the per-producer answer routing, and the
+  two answer-write invariants.
+- `answer-modes.test.ts` — the answer-mode state machine (list/option/text/detail)
+  and the `scrollWindow` maths.
 - `scroll.test.ts` — a question taller than the terminal: the bottom of the
   answer must be reachable by scrolling, the pane never renders more lines than
-  the terminal has, and `q` still closes.
+  the terminal has, `q` still closes, and `v` reveals a description the list
+  clipped.
 - `header-provider.test.ts` — registration, replace-by-id, no-segment when null,
   throw containment.
 - `quit-claim.test.ts` — the `q` precedence rules (ctrl+c, search, no-addon,

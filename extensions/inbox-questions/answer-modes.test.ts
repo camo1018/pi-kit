@@ -116,3 +116,27 @@ test("scrollWindow: degenerate heights/values do not produce a broken window", (
 	assert.deepEqual([one.start, one.end], [3, 4], "height floors at 1 line");
 	assert.equal(scrollWindow(100, 10, NaN).scroll, 0, "NaN offset reads as top");
 });
+
+// --- full-description mode (`v`) -------------------------------------------
+// The list clips the description to one line; `v` must show all of it and must
+// never be able to close the screen from inside.
+
+const detail = () => ({ mode: "detail" as const, optCursor: 0, draft: "" });
+
+test("v opens the full description and esc/v/q all return to the list", () => {
+	assert.equal(feedAnswer(list(), "v", CAN).state.mode, "detail");
+	for (const k of ["\u001b", "v", "q"]) {
+		const step = feedAnswer(detail(), k, CAN);
+		assert.equal(step.state.mode, "list", `${JSON.stringify(k)} goes back`);
+		assert.equal(step.close, undefined, `${JSON.stringify(k)} must not close`);
+	}
+});
+
+test("detail mode swallows answer keys instead of acting on them", () => {
+	for (const k of ["a", "o", "1", "j"]) {
+		const step = feedAnswer(detail(), k, CAN);
+		assert.equal(step.state.mode, "detail");
+		assert.equal(step.done, undefined, `${k} must not answer`);
+		assert.equal(step.move, undefined, `${k} must not move the list selection`);
+	}
+});

@@ -35,6 +35,7 @@ import {
 	openCount,
 	readQuestions,
 	wrap,
+	wrapBlock,
 	writeAnswer,
 	type Question,
 } from "../../lib/questions.ts";
@@ -50,6 +51,7 @@ export {
 	questionsDir,
 	readQuestions,
 	wrap,
+	wrapBlock,
 	writeAnswer,
 } from "../../lib/questions.ts";
 export type {
@@ -102,7 +104,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Contribute `❓ N questions` to the inbox header and claim `q` there, so the
-	// list is reachable from the window ppark is actually looking at.
+	// list is reachable from the window you are actually looking at.
 	let openScreen: (() => void) | undefined;
 	const unregister = registerInboxHeaderProvider({
 		id: "inbox-questions",
@@ -193,7 +195,7 @@ type ScreenAction = { key: string; answer: string } | undefined;
  * chunk and returns the next state plus a completion when the user is done.
  */
 export interface AnswerState {
-	mode: "list" | "option" | "text";
+	mode: "list" | "option" | "text" | "detail";
 	optCursor: number;
 	draft: string;
 }
@@ -228,6 +230,14 @@ export function feedAnswer(
 	data: string,
 	ctx: { canAnswer: boolean; optionCount: number },
 ): AnswerStep {
+	if (st.mode === "detail") {
+		// A reading mode: esc/v/q all go back to the list rather than closing the
+		// screen, so paging through a long description cannot lose the queue.
+		if (KEY.esc(data) || data === "v" || data === "q")
+			return { state: { ...st, mode: "list" } };
+		return { state: st };
+	}
+
 	if (st.mode === "option") {
 		if (KEY.esc(data) || data === "q") return { state: { ...st, mode: "list" } };
 		if (KEY.up(data)) return { state: { ...st, optCursor: Math.max(0, st.optCursor - 1) } };
@@ -257,6 +267,7 @@ export function feedAnswer(
 	if (data === "a" && ctx.canAnswer) return { state: { mode: "text", optCursor: 0, draft: "" } };
 	if (data === "o" && ctx.canAnswer && ctx.optionCount > 0)
 		return { state: { mode: "option", optCursor: 0, draft: "" } };
+	if (data === "v") return { state: { ...st, mode: "detail" } };
 	if (/^[1-9]$/.test(data) && ctx.canAnswer) {
 		const i = Number(data) - 1;
 		if (i < ctx.optionCount) return { state: st, done: { answer: String(i) } };
@@ -307,6 +318,9 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 		// recommendation) is taller than the screen, and the overlay does not scroll
 		// by itself, so the view keeps its own window or the answer is cut off.
 		let scroll = 0;
+		// The full-description view (`v`) keeps its own window: it is a different
+		// document from the list, so one offset cannot serve both.
+		let detailScroll = 0;
 		const open = items.filter((q) => q.state === "open");
 		const answered = items.filter((q) => q.state === "answered");
 		const rows = [...open, ...answered];
@@ -346,7 +360,9 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 				out.push(theme.fg("accent", ` ${sel.key}`));
 				out.push(` ${theme.bold("Decision:")} ${sel.decision}`);
 				if (sel.why) for (const ln of wrap(`Why: ${sel.why}`, w - 2)) out.push(` ${ln}`);
-				for (const ln of wrap(sel.context, w - 2)) out.push(` ${ln}`);
+				// The description (`decision`) is deliberately one clipped line here: the
+				// list is for choosing a question, not reading it. `v` opens it in full.
+				for (const ln of wrapBlock(sel.context, w - 2)) out.push(` ${ln}`);
 				if (sel.options.length) {
 					out.push("");
 					for (const o of sel.options) {
@@ -363,7 +379,7 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 				if (sel.state === "answered") {
 					out.push(` ${theme.fg("success", "Answer:")} ${sel.answer ?? ""}`);
 				} else {
-					out.push(theme.fg("dim", " a answer · o pick an option · ↑↓ move · esc close"));
+					out.push(theme.fg("dim", " a answer · o pick an option · v full · ↑↓ move · esc close"));
 				}
 			}
 			return { lines: out, detailStart, selLine };
@@ -381,6 +397,72 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 		// ownership, so a dialog opened from inside it is drawn underneath and never
 		// appears. The inbox avoids them for the same reason and renders its own.
 		let st: AnswerState = { mode: "list", optCursor: 0, draft: "" };
+
+		/**
+		 * The full question, nothing clipped: title, decision, why, the whole
+		 * description with its paragraphs, every option and its tradeoff, the
+		 * recommendation, and (once answered) the answer. `v`/`esc`/`q` return.
+		 */
+		const buildDetail = (): string[] => {
+			const q = rows[selected];
+			const w = 78;
+			const us = theme.fg("accent", "─".repeat(w));
+			const out: string[] = [us];
+			// The title is wrapped, not clipped: this view exists to stop eliding text.
+			for (const ln of wrapBlock(`${q?.key ?? ""} — ${q?.title ?? ""}`.trim(), w - 2)) {
+				out.push(` ${theme.bold(ln)}`);
+			}
+			out.push(us);
+			if (!q) return out;
+			for (const ln of wrapBlock(q.decision, w - 2)) out.push(` ${ln}`);
+			if (q.why) {
+				out.push("");
+				out.push(` ${theme.bold("Why:")}`);
+				for (const ln of wrapBlock(q.why, w - 4)) out.push(`   ${ln}`);
+			}
+			if (q.context) {
+				out.push("");
+				out.push(` ${theme.bold("Description:")}`);
+				for (const ln of wrapBlock(q.context, w - 4)) out.push(`   ${ln}`);
+			}
+			if (q.options.length) {
+				out.push("");
+				out.push(` ${theme.bold("Options:")}`);
+				for (const o of q.options) {
+					const lines = wrapBlock(o.text, w - 8);
+					out.push(`   ${theme.fg("accent", o.id)}: ${lines[0] ?? ""}`);
+					for (const ln of lines.slice(1)) out.push(`      ${ln}`);
+					if (o.tradeoff)
+						for (const ln of wrapBlock(o.tradeoff, w - 8)) {
+							out.push(`      ${theme.fg("dim", ln)}`);
+						}
+				}
+			}
+			if (q.recommendation) {
+				out.push("");
+				out.push(` ${theme.bold("My pick:")}`);
+				for (const ln of wrapBlock(q.recommendation, w - 4)) {
+					out.push(`   ${theme.fg("dim", ln)}`);
+				}
+			}
+			out.push("");
+			if (q.state === "answered") {
+				for (const ln of wrapBlock(`Answer: ${q.answer ?? ""}`, w - 2)) {
+					out.push(` ${theme.fg("success", ln)}`);
+				}
+			}
+			return out;
+		};
+
+		const renderDetail = (width: number): string[] => {
+			const lines = buildDetail();
+			const win = scrollWindow(lines.length, bodyH(), detailScroll);
+			detailScroll = win.scroll;
+			const visible = lines.slice(win.scroll, win.scroll + bodyH());
+			const pos = win.max > 0 ? theme.fg("dim", `  ${win.pct}%`) : "";
+			const foot = theme.fg("dim", " v/esc back · PgUp/PgDn · g/G · wheel") + pos;
+			return [...visible, foot].map((l) => truncateToWidth(l, width));
+		};
 
 		const renderAnswerPrompt = () => {
 			const cur = rows[selected];
@@ -409,6 +491,7 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 
 		return {
 			render: (width: number) => {
+				if (st.mode === "detail") return renderDetail(width);
 				if (st.mode !== "list") return renderAnswerPrompt();
 				const body = build();
 				const win = clamp(body.lines.length);
@@ -416,14 +499,23 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 				const pos = win.max > 0 ? theme.fg("dim", `  ${win.pct}%`) : "";
 				const foot = theme.fg(
 					"dim",
-					" ↑↓ select · PgUp/PgDn scroll · g/G top/end · a answer · o option · esc close",
+					// Kept short enough to survive a narrow terminal: a hint line that is
+					// itself clipped is worse than a terse one.
+					" ↑↓ move · PgUp/PgDn · g/G · a answer · o option · v full · esc close",
 				) + pos;
 				return [...visible, foot].map((l) => truncateToWidth(l, width));
 			},
 			invalidate: () => {},
 			/** Terminal mouse wheel scrolls the same window as PgUp/PgDn. */
 			handleMouse: (e: any) => {
-				if (e?.type !== "wheel" || !e.wheelDelta || st.mode !== "list") return undefined;
+				if (e?.type !== "wheel" || !e.wheelDelta) return undefined;
+				if (st.mode === "detail") {
+					detailScroll += e.wheelDelta;
+					detailScroll = scrollWindow(buildDetail().length, bodyH(), detailScroll).scroll;
+					tui.requestRender();
+					return { handled: true };
+				}
+				if (st.mode !== "list") return undefined;
 				scroll += e.wheelDelta;
 				clamp(build().lines.length);
 				tui.requestRender();
@@ -433,38 +525,48 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 				const cur = rows[selected];
 				// Scrolling is a view concern, so it is handled before the answer
 				// reducer runs (which would otherwise swallow the key in list mode).
-				if (st.mode === "list") {
+				// Detail mode shares the keys but has its own window, so the same
+				// gestures page the full description instead of the list.
+				if (st.mode === "list" || st.mode === "detail") {
+					const detail = st.mode === "detail";
 					const page = Math.max(1, bodyH() - 1);
-					const total = build().lines.length;
+					const total = detail ? buildDetail().length : build().lines.length;
+					const setScroll = (n: number) => {
+						const win = scrollWindow(total, bodyH(), n);
+						if (detail) detailScroll = win.scroll;
+						else scroll = win.scroll;
+					};
+					const offset = () => (detail ? detailScroll : scroll);
 					if (matchesKey(data, Key.pageDown) || matchesKey(data, Key.ctrl("d")) || data === " ") {
-						scroll += page;
-						clamp(total);
+						setScroll(offset() + page);
 						tui.requestRender();
 						return;
 					}
 					if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.ctrl("u"))) {
-						scroll -= page;
-						clamp(total);
+						setScroll(offset() - page);
 						tui.requestRender();
 						return;
 					}
 					if (matchesKey(data, Key.home) || data === "g") {
-						scroll = 0;
+						setScroll(0);
 						tui.requestRender();
 						return;
 					}
 					if (matchesKey(data, Key.end) || data === "G") {
-						scroll = Number.MAX_SAFE_INTEGER;
-						clamp(total);
+						setScroll(Number.MAX_SAFE_INTEGER);
 						tui.requestRender();
 						return;
 					}
 				}
+				const wasDetail = st.mode === "detail";
 				const step = feedAnswer(st, data, {
 					canAnswer: !!cur && cur.state === "open",
 					optionCount: cur?.options.length ?? 0,
 				});
 				st = step.state;
+				// Opening the full view always starts at the top of the description;
+				// leaving it must not leave the list scrolled to where `v` scrolled to.
+				if (st.mode === "detail" && !wasDetail) detailScroll = 0;
 				if (step.close) return done(undefined);
 				if (step.done) {
 					// Option picks come back as an index; resolve to the option id.
