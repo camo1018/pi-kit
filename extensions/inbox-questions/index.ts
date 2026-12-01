@@ -376,10 +376,11 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 					}
 				}
 				out.push("");
+				// No hint line here: the footer below the scroll window already lists the
+				// keys. Drawing one in the body too showed two near-identical rows, and the
+				// body copy scrolled away while the footer stayed put.
 				if (sel.state === "answered") {
 					out.push(` ${theme.fg("success", "Answer:")} ${sel.answer ?? ""}`);
-				} else {
-					out.push(theme.fg("dim", " a answer · o pick an option · v full · ↑↓ move · esc close"));
 				}
 			}
 			return { lines: out, detailStart, selLine };

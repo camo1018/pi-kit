@@ -74,7 +74,15 @@ test("a long answer can be scrolled to its end, so nothing is cut off", async ()
 	for (let i = 0; i < 10; i++) s.input("\u001b[6~"); // page down
 	const last = body(s.render());
 	assert.match(last, /My pick: B/, "the bottom of the answer is reachable");
-	assert.match(last, /esc close/, "and so is the hint line");
+	// The key hints live only in the fixed footer row, drawn once. A second copy
+	// inside the scrollable body showed two near-identical rows at the bottom.
+	const all = s.render();
+	assert.match(all.at(-1) ?? "", /esc close/, "the hint line is in the footer");
+	assert.equal(
+		all.filter((l) => l.includes("esc close")).length,
+		1,
+		"and is drawn once, not in both the body and the footer",
+	);
 });
 
 test("scrolling back up returns to the top of the answer", async () => {
@@ -137,9 +145,9 @@ test("v is a reading mode: q returns to the list instead of closing", async () =
 	const s = await openScreen([clippedQuestion()], 20);
 	s.input("v");
 	s.input("q");
-	const shown = body(s.render());
-	assert.match(shown, /Questions/, "back on the list");
-	assert.match(shown, /a answer/, "with the list key hints");
+	assert.match(body(s.render()), /Questions/, "back on the list");
+	// The hints are in the fixed footer row, which `body` strips.
+	assert.match(s.render().at(-1) ?? "", /a answer/, "with the list key hints");
 });
 
 test("the detail view never renders more lines than the terminal has", async () => {
