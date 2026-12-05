@@ -11,6 +11,7 @@
  *   GET  /api/models            selectable models (enabledModels + thinking levels)
  *   GET  /api/catalog           $skills, /commands and prompt templates for the composer
  *   GET  /api/questions         questions waiting on you (the TUI's /questions)
+ *   GET  /api/battery           the host's battery: percent, ac, charging
  *   GET  /api/mentions          sessions an @[ mention can reference, by group
  *   GET  /api/agent/:id/stream  SSE: transcript + live run events (poll-based)
  *   POST /api/send              { id, text }      queue or start a run
@@ -1695,6 +1696,105 @@ function summarizeArgs(args: unknown): string | undefined {
 	return undefined;
 }
 
+// ───────────────────────────── battery ─────────────────────────────
+
+export interface BatteryInfo {
+	/** 0-100, rounded. Absent when the machine reports no readable charge. */
+	percent?: number;
+	/** True while drawing from the wall — charging or already full. */
+	ac: boolean;
+	charging: boolean;
+	/** The state pmset reported, lowercased, when it said anything unusual. */
+	state?: string;
+	/** Minutes until empty (on battery) or full (charging), when known. */
+	minutes?: number;
+}
+
+/**
+ * `Now drawing from 'AC Power'` / `'Battery Power'`, then one line per source.
+ * Split out from the read so the parser is testable without a Mac's battery:
+ * every field is optional because `pmset` prints `no estimate` in places where
+ * a number would go.
+ */
+export function parseBattery(stdout: string): BatteryInfo {
+	const info: BatteryInfo = { ac: false, charging: false };
+	const power = /Now drawing from '([^']+)'/.exec(stdout);
+	if (power) info.ac = /ac/i.test(power[1]);
+	// The first source line is the internal battery; a Mac with two would list
+	// both and only the first is worth a glance on a phone.
+	const line = stdout.split("\n").find((l) => /\d+%;/.test(l));
+	if (!line) return info;
+	const pct = /(\d+)%/.exec(line);
+	if (pct) info.percent = Number(pct[1]);
+	const state = /\d+%;\s*([^;]+);/.exec(line);
+	if (state) {
+		info.state = state[1].trim().toLowerCase();
+		// Exact values, not a substring: `discharging` contains `charg`, and
+		// `charged` means full-on-AC — neither is taking on charge right now.
+		info.charging =
+			info.state === "charging" || info.state === "finishing charge";
+	}
+	// `1:21 remaining`, or `(no estimate)` / `no estimate`.
+	const rem = /(\d+):(\d\d) remaining/.exec(line);
+	const mins = /(\d+) minutes? remaining/.exec(line);
+	if (rem) info.minutes = Number(rem[1]) * 60 + Number(rem[2]);
+	else if (mins) info.minutes = Number(mins[1]);
+	return info;
+}
+
+/**
+ * Read the battery through `pmset`, the same way `caffeinate` and friends do.
+ *
+ * Deliberately soft: a Mac desktop has no battery, `pmset` may not be on PATH,
+ * and the daemon may be sandboxed — none of those should turn a header trinket
+ * into an error, so every failure resolves to `undefined` and the client hides
+ * the pill. Cached because the phone polls the list every 4s and spawning a
+ * process per poll is silly for a number that changes once a minute.
+ */
+const BATTERY_TTL_MS = 30_000;
+let batteryCache: { at: number; info?: BatteryInfo } = { at: 0 };
+
+export function batteryInfo(): Promise<BatteryInfo | undefined> {
+	const now = Date.now();
+	if (now - batteryCache.at < BATTERY_TTL_MS) {
+		return Promise.resolve(batteryCache.info);
+	}
+	return new Promise((resolve) => {
+		const settle = (info?: BatteryInfo) => {
+			batteryCache = { at: Date.now(), info };
+			resolve(info);
+		};
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn("pmset", ["-g", "batt"], {
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+		} catch {
+			return settle(undefined);
+		}
+		let out = "";
+		const timer = setTimeout(() => {
+			child.kill("SIGKILL");
+			settle(undefined);
+		}, 2000);
+		child.stdout.setEncoding("utf-8");
+		child.stdout.on("data", (chunk: string) => {
+			out += chunk;
+		});
+		child.on("error", () => {
+			clearTimeout(timer);
+			settle(undefined);
+		});
+		child.on("close", () => {
+			clearTimeout(timer);
+			const info = parseBattery(out);
+			// No percentage means no battery (a Mac mini, a desktop): reporting
+			// `ac: true, percent: undefined` would draw a pill that says nothing.
+			settle(info.percent === undefined ? undefined : info);
+		});
+	});
+}
+
 // ───────────────────────────── daemon ─────────────────────────────
 
 
@@ -2022,6 +2122,13 @@ async function handle(
 
 	if (req.method === "GET" && url.pathname === "/api/questions") {
 		return sendJson(res, 200, questionChoices());
+	}
+
+	if (req.method === "GET" && url.pathname === "/api/battery") {
+		// The host's own battery, for the header pill. `battery: null` is the
+		// ordinary answer on a machine without one, not an error.
+		const info = await batteryInfo();
+		return sendJson(res, 200, { battery: info ?? null });
 	}
 
 	if (req.method === "GET" && url.pathname === "/api/mentions") {

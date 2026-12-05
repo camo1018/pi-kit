@@ -111,3 +111,24 @@ test("dot state classes are namespaced, so row state cannot match a layout rule"
 		);
 	}
 });
+
+/**
+ * The host battery pill. There is no DOM harness, so this asserts the static
+ * contract the client ships: a span in the list header, a poll of the daemon's
+ * `/api/battery`, and the two colour rules that are the whole point of it.
+ */
+test("the battery pill lives in the list header and hides when there is none", () => {
+	const head = /<header id="listHead">[\s\S]*?<\/header>/.exec(html);
+	assert.ok(head, "the list header is gone from public/index.html");
+	assert.match(head[0], /<span id="batt" class="hidden">/);
+	assert.match(html, /api\("\/api\/battery"\)/);
+	assert.match(html, /if \(!b \|\| b\.percent == null\) \{[\s\S]*?classList\.add\("hidden"\)/);
+});
+
+test("the pill colours only a genuinely charging or genuinely low battery", () => {
+	assert.match(html, /#batt\.low\s*\{[^}]*var\(--err\)/);
+	assert.match(html, /#batt\.chg\s*\{[^}]*var\(--you\)/);
+	// Low must not apply while charging, or a battery filling up on the desk
+	// would sit there red.
+	assert.match(html, /classList\.toggle\("low", !b\.charging && b\.percent <= 20\)/);
+});

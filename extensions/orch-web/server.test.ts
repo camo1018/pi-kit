@@ -22,7 +22,7 @@ const agentDir = path.join(home, ".pi", "agent");
 fs.mkdirSync(path.join(agentDir, "sessions"), { recursive: true });
 
 const { buildRow, buildRows, eventBytes, firstUserText, lanAddress, liveItems,
-	mentionChoices, modelChoices, readLinesAt, readName, readTail,
+	mentionChoices, modelChoices, parseBattery, readLinesAt, readName, readTail,
 	sanitizeForLog, transcript, trimLiveByTranscript } = await import("./server.ts");
 
 /** Where writeSession puts a session, so a test can read the file back. */
@@ -1026,3 +1026,62 @@ function transcriptIndexFor(messages: { role: string; ts?: number; tools?: { id?
 	}
 	return seen;
 }
+
+// ── battery ─────────────────────────────────────────────────────────
+//
+// The header pill reads `pmset -g batt` through the daemon. Only the parser is
+// exercised here: the read itself is a spawn, and the interesting inputs are
+// the shapes pmset prints, including the two that have no number in them.
+
+test("battery: charging on AC carries percent, state and remaining time", () => {
+	const info = parseBattery(
+		"Now drawing from 'AC Power'\n" +
+			" -InternalBattery-0 (id=23461987)\t57%; charging; 1:21 remaining present: true\n",
+	);
+	assert.deepEqual(info, {
+		ac: true,
+		charging: true,
+		percent: 57,
+		state: "charging",
+		minutes: 81,
+	});
+});
+
+test("battery: on battery, discharging, minutes left", () => {
+	const info = parseBattery(
+		"Now drawing from 'Battery Power'\n" +
+			" -InternalBattery-0 (id=1)\t18%; discharging; 0:43 remaining present: true\n",
+	);
+	assert.equal(info.ac, false);
+	assert.equal(info.charging, false);
+	assert.equal(info.percent, 18);
+	assert.equal(info.minutes, 43);
+});
+
+test("battery: 'no estimate' leaves minutes undefined rather than 0", () => {
+	// A 0 would render as "0m left", which reads as "dead now".
+	const info = parseBattery(
+		"Now drawing from 'Battery Power'\n" +
+			" -InternalBattery-0 (id=1)\t63%; discharging; (no estimate) present: true\n",
+	);
+	assert.equal(info.percent, 63);
+	assert.equal(info.minutes, undefined);
+});
+
+test("battery: AC with no percentage is reported without inventing one", () => {
+	// `charged; AC attached; not charging` is what a full battery says.
+	const info = parseBattery(
+		"Now drawing from 'AC Power'\n" +
+			" -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true\n",
+	);
+	assert.equal(info.percent, 100);
+	assert.equal(info.ac, true);
+	assert.equal(info.charging, false, "full on AC is not 'charging'");
+});
+
+test("battery: a machine with no battery parses to no percent, so the pill hides", () => {
+	// A Mac mini / Studio prints only the power-source line.
+	const info = parseBattery("Now drawing from 'AC Power'\n");
+	assert.equal(info.percent, undefined);
+	assert.equal(info.ac, true);
+});

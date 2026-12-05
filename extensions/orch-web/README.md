@@ -74,6 +74,7 @@ First connection triggers a macOS firewall prompt for `node` — **Allow**.
 | Reference another session | `@` — the popup opens on the `@` itself (`@ot` → `@[<session-id>]`) |
 | Terminal | **☰** → Terminal (needs `--term`) |
 | Questions waiting on you | **❓ N** in the header, or **☰** → Questions |
+| The host's battery | the `57%` / `⚡57%` pill in the header (green charging, red ≤20% on battery) |
 | Refresh | automatic; **⟳** forces it |
 
 ### Tool calls: shown or hidden
@@ -107,6 +108,21 @@ choice is written to `inbox-groups.json`'s `layout`, the same field the TUI's
 Either one flips it for both, and the phone re-reads it on every refresh.
 Pinned rows sort first in both layouts, matching the TUI's `★ PINNED`
 partition.
+
+### The host battery
+
+The list header carries the Mac's own battery as a small pill — `⚡57%` while
+charging, `57%` otherwise, red once it is at 20% or below and not charging. It
+is there because the laptop is what runs the daemon: a battery that dies takes
+queued runs with it, and the phone is the screen you are already looking at.
+
+It comes from `GET /api/battery`, which runs `pmset -g batt` on the daemon's
+host and caches the answer for 30s, so the 4s list poll does not spawn a process
+per tick. Hovering (on a desktop) gives the full state and the estimate —
+`18% · on battery · 43m left`. A machine with no battery answers `battery:
+null` and the pill hides itself; a `pmset` that is missing, sandboxed or slow
+fails the same quiet way, because a header trinket must never be the reason a
+phone page errors.
 
 ### The status dot
 
@@ -394,8 +410,9 @@ extensions/orch-web/
   public/index.html             the whole client (no build, no framework)
   public/terminal.html          the terminal client (xterm.js, still no build)
   public/vendor/                vendored xterm.js / addon-fit.js / xterm.css
-  server.test.ts                tests: tail parsing, live items, hide, models
+  server.test.ts                tests: tail parsing, live items, hide, models, battery
   questions.test.ts             tests: the question store over HTTP-facing helpers
+  client.test.ts                tests: the static contract of public/index.html
   terminal.test.ts              tests: ring, resume, replace, reap, off-by-default
 lib/session-clone.ts            clone a session file (shared with the inbox)
 scripts/orch-web.sh             launcher (resolves pi's node_modules)

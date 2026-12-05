@@ -361,6 +361,14 @@
   /* tabs above the list */
   .tabs { display: flex; gap: 6px; padding: 8px 12px 2px; overflow-x: auto;
     -webkit-overflow-scrolling: touch; }
+  /* The host battery, in the header beside the questions badge. It is a
+     glance, not a control: no tap target, so it stays narrow and dim until
+     the number itself is worth noticing. */
+  #batt { flex: 0 0 auto; font-size: 12px; color: var(--dim);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+    padding: 0 2px; }
+  #batt.low { color: var(--err); }
+  #batt.chg { color: var(--you); }
   .tabs button { font-size: 13px; padding: 5px 11px; min-height: 30px;
     border-radius: 20px; background: transparent; color: var(--dim);
     border: 1px solid var(--line); white-space: nowrap; }
@@ -372,6 +380,7 @@
 
 <header id="listHead">
   <h1 id="h1">orch</h1>
+  <span id="batt" class="hidden"></span>
   <button class="ghost hidden" id="qBtn" title="Questions">❓</button>
   <button class="ghost" id="newBtn" title="New agent">＋</button>
   <button class="ghost" id="menuBtn" title="More">☰</button>
@@ -451,6 +460,8 @@
     mentions: null,
     /** Open questions from the daemon; null until the first fetch. */
     questions: null,
+    /** The host's battery (percent/ac/charging), or null on a machine without one. */
+    battery: null,
   };
 
   const $ = (s) => document.querySelector(s);
@@ -699,6 +710,43 @@
     return store.questions;
   }
 
+  // ── battery ──────────────────────────────────────────────────────
+  //
+  // The host's own battery, so the phone can tell you the laptop is about to
+  // die before a queued run gets orphaned. Rides the list poll, but the
+  // daemon caches `pmset` for 30s, so this is not a process per tick. A
+  // machine without a battery answers `battery: null` and the pill hides.
+
+  function showBattery(b) {
+    const node = $("#batt");
+    if (!b || b.percent == null) {
+      node.classList.add("hidden");
+      return;
+    }
+    node.classList.remove("hidden");
+    const bolt = b.charging ? "⚡" : "";
+    node.textContent = `${bolt}${b.percent}%`;
+    // Colour is the whole point of the pill: green only while it is actually
+    // taking on charge, red under 20% and not.
+    node.classList.toggle("chg", Boolean(b.charging));
+    node.classList.toggle("low", !b.charging && b.percent <= 20);
+    const bits = [`${b.percent}%`];
+    bits.push(b.charging ? "charging" : b.ac ? "on AC" : "on battery");
+    if (b.minutes != null) {
+      const h = Math.floor(b.minutes / 60);
+      const m = b.minutes % 60;
+      bits.push(`${h ? `${h}h` : ""}${m}m ${b.charging ? "to full" : "left"}`);
+    }
+    node.title = bits.join(" · ");
+  }
+
+  async function loadBattery() {
+    const data = await api("/api/battery");
+    store.battery = data.battery || null;
+    showBattery(store.battery);
+    return store.battery;
+  }
+
   function renderQuestions() {
     const box = $("#qList");
     box.textContent = "";
@@ -941,6 +989,7 @@
       // The questions badge is the standing signal that a job is blocked on
       // you, so it rides the same 4s list poll rather than a stream of its own.
       void loadQuestions().catch(() => {});
+      void loadBattery().catch(() => {});
       // Keep the open session's row current so a mention's group resolves and
       // the header's state is right even while the transcript stream ticks.
       if (store.id) store.row = store.rows.find((r) => r.id === store.id) || store.row;
@@ -2603,7 +2652,12 @@
   // moment, so the badge keeps its own read.
   setInterval(() => {
     if (!store.id) refresh();
-    else loadQuestions().catch(() => {});
+    else {
+      loadQuestions().catch(() => {});
+      // The battery pill lives in the list header, but the overlay covers it,
+      // so in a session it only needs to keep its value warm for the return.
+      loadBattery().catch(() => {});
+    }
   }, 4000);
 })();
 </script>
