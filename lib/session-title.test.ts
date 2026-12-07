@@ -322,3 +322,23 @@ test("mergeConfig accepts an empty model as 'inherit'", () => {
 	assert.equal(mergeConfig({ model: "" }).model, "");
 	assert.equal(mergeConfig({}).model, "");
 });
+
+test("the default token cap leaves room for a reasoning model's thinking block", () => {
+	// Measured: 40 tokens was consumed entirely by reasoning on
+	// a flash-tier reasoner, returning zero text. A title needs very little,
+	// but the cap has to survive the thinking block first.
+	assert.ok(
+		DEFAULT_SESSION_TITLE_CONFIG.maxTokens >= 500,
+		`maxTokens ${DEFAULT_SESSION_TITLE_CONFIG.maxTokens} is too low for a reasoning model`,
+	);
+});
+
+test("a suspiciously low cap is named in the empty-response reason", async () => {
+	const out = await suggestTitle(
+		SAMPLE,
+		{ ...CFG, maxTokens: 40 },
+		async () => undefined,
+	);
+	assert.equal(out.ok, false);
+	assert.match(out.ok === false ? out.reason : "", /may be too low for a reasoning model/);
+});

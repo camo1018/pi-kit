@@ -234,7 +234,12 @@ export const DEFAULT_SESSION_TITLE_CONFIG: SessionTitleConfig = {
 	model: "",
 	timeoutMs: 20_000,
 	maxRetries: 0,
-	maxTokens: 40,
+	// Generous on purpose. Reasoning models (e.g. a flash-tier reasoner) spend
+	// output tokens on a thinking block BEFORE any text, and several cannot
+	// disable it (`thinkingLevelMap: { off: null }`). A tight cap is consumed
+	// entirely by reasoning: the response stops with reason "length" and carries
+	// zero text characters. 40 tokens was measured to do exactly that; 2000 works.
+	maxTokens: 2000,
 };
 
 /** Parse `provider/id[:thinking]`, tolerating a leading/trailing slash or space. */
@@ -325,9 +330,14 @@ export async function suggestTitle(
 		});
 		const title = cleanTitle(raw);
 		if (!title) {
-			// Distinguish "model returned junk" from "model returned nothing": the
-			// first usually means the prompt needs work, the second a dead endpoint.
-			const reason = raw?.trim() ? "model returned no usable name" : "empty response";
+			// Distinguish the causes, because they need different fixes: a model that
+			// reasoned its budget away, one that returned junk, and one that returned
+			// nothing at all.
+			const reason = raw?.trim()
+				? "model returned no usable name"
+				: cfg.maxTokens <= 200
+					? `empty response (maxTokens ${cfg.maxTokens} may be too low for a reasoning model)`
+					: "empty response";
 			return { ok: false, reason, ms: elapsed() };
 		}
 		return { ok: true, title, ms: elapsed() };

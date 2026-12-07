@@ -118,3 +118,20 @@ test("empty text returns undefined so the caller reports 'empty response'", asyn
 	const out = await registryCompleter(ctx)(ARGS);
 	assert.equal(out, undefined);
 });
+
+test("stopReason 'length' is reported as a token-cap failure, not 'empty response'", async () => {
+	// This is what a reasoning model does at a low maxTokens: the thinking block
+	// consumes the whole budget and no text is emitted. Reporting it as "empty
+	// response" sends you looking at the network instead of the token cap.
+	const { ctx } = fakeCtx({ content: [{ type: "thinking", thinking: "hmm" }], stopReason: "length" });
+	await assert.rejects(
+		() => registryCompleter(ctx)({ ...ARGS, maxTokens: 40 }),
+		/hit the 40-token cap before answering/,
+	);
+});
+
+test("a thinking-only response at a normal stop is an empty result, not a crash", async () => {
+	const { ctx } = fakeCtx({ content: [{ type: "thinking", thinking: "hmm" }], stopReason: "stop" });
+	const out = await registryCompleter(ctx)(ARGS);
+	assert.equal(out, undefined);
+});

@@ -52,16 +52,25 @@ export function registryCompleter(ctx: ExtensionContext): Completer {
 			{ messages: [{ role: "user", content: prompt }] },
 			{ maxTokens, temperature: 0, signal, maxRetries: 0 },
 		);
+		if (res.stopReason === "error") throw new Error(res.errorMessage || "model error");
+		if (res.stopReason === "aborted") throw new Error("aborted");
+		// "length" means the budget ran out mid-answer. With a reasoning model that
+		// is the common outcome at a low cap: the thinking block consumes every
+		// token and no text is produced at all, which otherwise reads as a useless
+		// "empty response" and sends you looking at the wrong thing.
+		if (res.stopReason === "length") {
+			throw new Error(
+				`hit the ${maxTokens}-token cap before answering (raise maxTokens)`,
+			);
+		}
 		const text = (res.content ?? [])
 			.filter((c): c is { type: "text"; text: string } => c.type === "text")
 			.map((c) => c.text)
-			// Join on a space, not "": providers split a single answer across blocks at
+			// Join on a space, not "": providers split one answer across blocks at
 			// arbitrary points, so "ARS allowlist" + "gap" is one name, not a newline.
 			.join(" ")
 			.replace(/\s+/g, " ")
 			.trim();
-		if (res.stopReason === "error") throw new Error(res.errorMessage || "model error");
-		if (res.stopReason === "aborted") throw new Error("aborted");
 		return text || undefined;
 	};
 }
