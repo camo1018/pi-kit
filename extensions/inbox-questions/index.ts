@@ -319,8 +319,6 @@ async function showQuestions(
 	}
 }
 
-type ScreenAction = { key: string; answer: string } | undefined;
-
 /**
  * The answer-mode state machine, kept pure so it is testable without a TUI.
  *

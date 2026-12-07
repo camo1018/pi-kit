@@ -145,7 +145,7 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-52 tests across seven files (plus 2 sync tests that skip unless `INBOX_SYNC`
+54 tests across eight files (plus 2 sync tests that skip unless `INBOX_SYNC`
 is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
@@ -167,6 +167,10 @@ is set to a checkout of `inbox_sync.py`):
   `source`/`key` the tool needs, `s` produces a discuss action instead of an
   answer (and does nothing on an answered row), and `answer_question` writes to
   the producer's own directory while refusing an unknown key or an empty answer.
+- `parse.test.ts` — parses every entry point in `package.json` with the jiti that
+  ships inside the managed pi install. Node's type stripping ignores a duplicate
+  type declaration that jiti rejects, so this is the only check that catches a
+  module pi will refuse to load. Skips when no managed install is present.
 
 The load-bearing ones are ablation-verified: writing an answer without flipping
 `state` reddens the two answer tests, and dropping the search-query guard reddens
