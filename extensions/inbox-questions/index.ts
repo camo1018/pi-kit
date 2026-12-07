@@ -28,9 +28,12 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { registerLoadedExtension } from "../../lib/loaded-extensions.ts";
 import { registerInboxHeaderProvider } from "../inbox/index.ts";
+import { spawnAgent } from "../../lib/inbox-agents.ts";
 import {
+	answerByKey,
 	ensureDir,
 	openCount,
 	readQuestions,
@@ -45,6 +48,7 @@ import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 // importing this file's TUI code. Re-exported here because the tests and the
 // README describe the extension as the owner of that behaviour.
 export {
+	answerByKey,
 	ensureDir,
 	openCount,
 	questionSources,
@@ -60,6 +64,52 @@ export type {
 	QuestionState,
 	QuestionSource,
 } from "../../lib/questions.ts";
+
+/**
+ * The opening message of a discussion session: the whole question, unclipped,
+ * plus the one tool call that closes the loop. The agent starts already read in,
+ * so the user's first message is an argument rather than a re-explanation.
+ */
+export function discussionSeed(q: Question): string {
+	const w = 76;
+	const out: string[] = [];
+	out.push(`Discuss this question with me before I answer it.`);
+	out.push("");
+	out.push(`Key: ${q.key}${q.source ? ` (source: ${q.source})` : ""}`);
+	if (q.title) out.push(`Title: ${q.title}`);
+	out.push("");
+	for (const ln of wrapBlock(q.decision, w)) out.push(ln);
+	if (q.why) {
+		out.push("");
+		out.push("Why it matters:");
+		for (const ln of wrapBlock(q.why, w)) out.push(ln);
+	}
+	if (q.context) {
+		out.push("");
+		out.push("Description:");
+		for (const ln of wrapBlock(q.context, w)) out.push(ln);
+	}
+	if (q.options.length) {
+		out.push("");
+		out.push("Options:");
+		for (const o of q.options) {
+			out.push(`  ${o.id}: ${o.text}`);
+			if (o.tradeoff) for (const ln of wrapBlock(o.tradeoff, w - 4)) out.push(`      ${ln}`);
+		}
+	}
+	if (q.recommendation) {
+		out.push("");
+		out.push("Unattended recommendation:");
+		for (const ln of wrapBlock(q.recommendation, w)) out.push(ln);
+	}
+	out.push("");
+	out.push(
+		`When we settle it, record my decision with the answer_question tool ` +
+			`(source "${q.source ?? "jira"}", key "${q.key}") so the job that asked ` +
+			`gets it, instead of me re-entering it in the list.`,
+	);
+	return out.join("\n");
+}
 
 function updateStatus(ctx: ExtensionContext): void {
 	const n = openCount();
@@ -77,6 +127,61 @@ function updateStatus(ctx: ExtensionContext): void {
 export default function (pi: ExtensionAPI) {
 	registerLoadedExtension("inbox-questions");
 
+	// The closing half of the `s` discussion path: a session started from a
+	// question can record the decision itself. Writing through `answerByKey`
+	// keeps the record in the directory that produced it (and mirrors
+	// `questions.md`), so the job that asked actually sees the answer.
+	pi.registerTool({
+		name: "answer_question",
+		label: "Answer Question",
+		description:
+			"Record the user's decision on a question from the /questions list, so the unattended job " +
+			"that asked it can act. Use the question's exact source and key (both are in the discussion " +
+			"prompt). Pass the answer verbatim when the user chose an option id (e.g. \"A\"), or their own " +
+			"wording when they gave one.",
+		promptGuidelines: [
+			"When a session was started from a /questions question, record the settled decision with answer_question rather than telling the user to type it into the list.",
+		],
+		parameters: Type.Object({
+			source: Type.String({
+				description: "The question's producer: jira, pr, self (or an extra PI_QUESTIONS_DIRS id).",
+			}),
+			key: Type.String({ description: "The question key, e.g. TICKET-42." }),
+			answer: Type.String({ description: "The decision: an option id, or the user's wording." }),
+		}),
+		async execute(_toolCallId, params) {
+			const answer = String(params.answer ?? "").trim();
+			if (!answer)
+				return {
+					content: [{ type: "text", text: "answer_question: an answer is required." }],
+					details: { error: "empty-answer" },
+				};
+			const q = readQuestions().find(
+				(x) => x.key === params.key && x.source === params.source,
+			);
+			if (!q)
+				return {
+					content: [
+						{
+							type: "text",
+							text: `answer_question: no question "${params.key}" from source "${params.source}" is open. It may already be answered.`,
+						},
+					],
+					details: { error: "not-found", key: params.key, source: params.source },
+				};
+			if (q.state === "answered")
+				return {
+					content: [{ type: "text", text: `answer_question: ${q.key} is already answered (${q.answer ?? ""}).` }],
+					details: { error: "already-answered", key: q.key, answer: q.answer },
+				};
+			answerByKey(params.source, params.key, answer);
+			return {
+				content: [{ type: "text", text: `Answered ${q.key}: ${answer}` }],
+				details: { key: q.key, source: params.source, answer },
+			};
+		},
+	});
+
 	// Cheap poll: the producer writes files, so a 5s re-read keeps the count fresh
 	// without importing anything from the inbox.
 	let timer: ReturnType<typeof setInterval> | undefined;
@@ -92,7 +197,25 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("No questions waiting.", "info");
 				return;
 			}
-			await showQuestions(ctx, items);
+			await showQuestions(ctx, items, (q) => {
+				// `s` in the list: talk it through in a session of its own. A
+				// background agent rather than `ctx.newSession`, because in
+				// orchestrator mode a new foreground session lands on a blank home
+				// session and the inbox reopens over it.
+				ctx.ui.notify(`Discussing ${q.key} in a background agent…`, "info");
+				const a = spawnAgent({
+					prompt: discussionSeed(q),
+					cwd: ctx.cwd,
+					title: `❓ ${q.key}: ${q.title}`.slice(0, 120),
+				});
+				// In orchestrator mode the new agent's session opens itself once its
+				// prompt is on disk; in a plain session the inbox is the only way back
+				// to it, so name it there.
+				ctx.ui.notify(
+					`Started ${a.title.slice(0, 70)} — find it in /inbox.`,
+					"info",
+				);
+			});
 		},
 	});
 
@@ -166,14 +289,25 @@ export default function (pi: ExtensionAPI) {
 }
 
 /** Full-screen, scrollable question list. Answering is done by replying, not here. */
-async function showQuestions(ctx: ExtensionContext, initial: Question[]): Promise<void> {
+async function showQuestions(
+	ctx: ExtensionContext,
+	initial: Question[],
+	onDiscuss?: (q: Question) => void,
+): Promise<void> {
 	let items = initial;
 	// Re-render after an answer: the row flips to answered and the open count drops.
 	for (;;) {
 		const action = await runQuestionScreen(ctx, items);
 		if (!action) return;
-		const q = items.find((x) => x.key === action.key);
+		const q = items.find((x) => x.key === action.key && x.source === action.source)
+			?? items.find((x) => x.key === action.key);
 		if (!q) return;
+		if (action.kind === "discuss") {
+			// Leave the list before starting the session: the caller spawns a
+			// background agent, and the inbox is the window it shows up in.
+			onDiscuss?.(q);
+			return;
+		}
 		const answer = action.answer;
 		writeAnswer(q, answer);
 		ctx.ui.notify(`${q.key} answered: ${answer.slice(0, 60)}`, "info");
@@ -208,6 +342,8 @@ export interface AnswerStep {
 	close?: true;
 	/** Set when the user wants to move the list cursor instead. */
 	move?: "up" | "down";
+	/** Set when the user wants to talk the question through in its own session. */
+	discuss?: true;
 }
 
 const KEY = {
@@ -268,6 +404,9 @@ export function feedAnswer(
 	if (data === "o" && ctx.canAnswer && ctx.optionCount > 0)
 		return { state: { mode: "option", optCursor: 0, draft: "" } };
 	if (data === "v") return { state: { ...st, mode: "detail" } };
+	// `s` is deliberately answerable-only: a question that is already answered has
+	// no decision left to argue, and the list row is the place to read it.
+	if (data === "s" && ctx.canAnswer) return { state: st, discuss: true };
 	if (/^[1-9]$/.test(data) && ctx.canAnswer) {
 		const i = Number(data) - 1;
 		if (i < ctx.optionCount) return { state: st, done: { answer: String(i) } };
@@ -297,7 +436,16 @@ export function scrollWindow(total: number, height: number, scroll: number) {
 	};
 }
 
-/** One pass of the list UI; resolves with an answer action or undefined to close. */
+type ScreenAction =
+	| { kind: "answer"; key: string; source?: string; answer: string }
+	| { kind: "discuss"; key: string; source?: string }
+	| undefined;
+
+/**
+ * One pass of the list UI; resolves with an answer, a discuss request, or
+ * undefined to close. A discuss request is handled by the caller because
+ * starting a session is a command-context action, not a TUI concern.
+ */
 export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Promise<ScreenAction> {
 	// The inbox is itself a full-screen overlay in orchestrator mode, so a plain
 	// `ui.custom()` screen renders UNDERNEATH it and never becomes visible. Match
@@ -502,7 +650,7 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 					"dim",
 					// Kept short enough to survive a narrow terminal: a hint line that is
 					// itself clipped is worse than a terse one.
-					" ↑↓ move · PgUp/PgDn · g/G · a answer · o option · v full · esc close",
+					" ↑↓ move · g/G · a answer · o option · s discuss · v full · esc close",
 				) + pos;
 				return [...visible, foot].map((l) => truncateToWidth(l, width));
 			},
@@ -569,12 +717,15 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 				// leaving it must not leave the list scrolled to where `v` scrolled to.
 				if (st.mode === "detail" && !wasDetail) detailScroll = 0;
 				if (step.close) return done(undefined);
+				if (step.discuss) {
+					return done({ kind: "discuss", key: cur!.key, source: cur!.source });
+				}
 				if (step.done) {
 					// Option picks come back as an index; resolve to the option id.
 					const a = /^\d+$/.test(step.done.answer)
 						? (cur?.options[Number(step.done.answer)]?.id ?? step.done.answer)
 						: step.done.answer;
-					return done({ key: cur!.key, answer: a });
+					return done({ kind: "answer", key: cur!.key, source: cur!.source, answer: a });
 				}
 				if (step.move === "up") selected = Math.max(0, selected - 1);
 				else if (step.move === "down") selected = Math.min(rows.length - 1, selected + 1);

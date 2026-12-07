@@ -26,7 +26,27 @@ inbox now provides for addons (`registerInboxHeaderProvider`, see below).
 | Answer with free text | `a` |
 | Pick an option (menu) | `o` |
 | Answer with option N | `1`–`9` |
+| Talk it through in its own session | `s` |
 | Close | `esc` or `q` |
+
+### Discussing a question (`s`)
+
+Some questions are not answerable from the list alone — the answer depends on
+something that needs a conversation. `s` starts a **background agent** seeded
+with the whole question (title, decision, why, description, every option with
+its tradeoff, and the unattended recommendation), titled `❓ <key>: <title>`, and
+closes the list. The agent shows up in the inbox like any other, so you keep
+talking there.
+
+The seed also names the `answer_question` tool, which this extension registers.
+When the two of you settle the decision, the agent calls
+`answer_question({source, key, answer})` and the record is marked answered in the
+directory of the job that asked (plus the `questions.md` mirror) — the same
+write the list does, so the loop closes without re-typing anything.
+
+A background agent rather than a foreground session is deliberate: in
+orchestrator mode `ctx.newSession` lands on a blank home session and the inbox
+reopens over it, which would lose the thing you just opened.
 
 ### The full view (`v`)
 
@@ -125,7 +145,7 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-50 tests across six files (plus 2 sync tests that skip unless `INBOX_SYNC`
+52 tests across seven files (plus 2 sync tests that skip unless `INBOX_SYNC`
 is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
@@ -143,6 +163,10 @@ is set to a checkout of `inbox_sync.py`):
 - `quit-claim.test.ts` — the `q` precedence rules (ctrl+c, search, no-addon,
   declining and throwing providers).
 - `sync.test.ts` — the markdown mirror, against the real `inbox_sync.py`.
+- `discuss.test.ts` — `s`: the seed carries the whole question plus the exact
+  `source`/`key` the tool needs, `s` produces a discuss action instead of an
+  answer (and does nothing on an answered row), and `answer_question` writes to
+  the producer's own directory while refusing an unknown key or an empty answer.
 
 The load-bearing ones are ablation-verified: writing an answer without flipping
 `state` reddens the two answer tests, and dropping the search-query guard reddens

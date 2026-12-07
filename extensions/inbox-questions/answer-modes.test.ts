@@ -78,6 +78,21 @@ test("on an answered question, answer keys do nothing", () => {
 	assert.equal(feedAnswer(list(), "a", NO).state.mode, "list");
 	assert.equal(feedAnswer(list(), "o", NO).state.mode, "list");
 	assert.equal(feedAnswer(list(), "1", NO).done, undefined);
+	assert.equal(feedAnswer(list(), "s", NO).discuss, undefined, "nothing to discuss once answered");
+});
+
+test("s asks to discuss the question in its own session", () => {
+	const step = feedAnswer(list(), "s", CAN);
+	assert.equal(step.discuss, true);
+	assert.equal(step.close, undefined, "discussing must not close the screen first");
+	assert.equal(step.done, undefined, "and must not answer the question");
+	assert.equal(step.state.mode, "list");
+});
+
+test("detail mode swallows s, so reading cannot spawn a session", () => {
+	const step = feedAnswer(detail(), "s", CAN);
+	assert.equal(step.discuss, undefined);
+	assert.equal(step.state.mode, "detail");
 });
 
 test("up/down in list mode report a move instead of being swallowed", () => {
