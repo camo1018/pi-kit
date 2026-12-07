@@ -261,7 +261,11 @@ After completing a step, include a [DONE:n] tag in your response.`;
 		},
 	});
 
-	pi.registerShortcut(Key.ctrlShift("r"), {
+	// ctrl+shift+p, not ctrl+shift+r: the latter now opens the auto-title box
+	// (rename-chat). Both are shipped extensions, so the split has to be fixed
+	// at the source rather than rebound in keybindings.json, which cannot
+	// arbitrate between two extension shortcuts on one key.
+	pi.registerShortcut(Key.ctrlShift("p"), {
 		description: "Toggle plan mode",
 		handler: async (ctx) => togglePlanMode(ctx),
 	});

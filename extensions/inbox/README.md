@@ -25,6 +25,8 @@ Source: `~/Code/pi-kit/extensions/inbox/index.ts` (background agents: `~/Code/pi
 | `/rename [title]` | Rename the current session. With no title, a box opens empty — `↑` fills in the current name (clearing it auto-titles from the first user message). Also available to the agent as the `rename-chat` tool — same naming, works on background-agent sessions too via its `session` param |
 | `/bookmark`, `ctrl+b`, or `ctrl+shift+b` | Fullscreen mode: return to the transcript position saved when you last opened the inbox or switched away |
 | `ctrl+r` | Rename the current session; the box opens empty and `↑` fills in the current name (`enter` saves, `esc` cancels). On orchestrator home / while typing a new agent's first prompt (`n`), names that new agent instead (empty = name from its prompt); after sending, renames the just-started agent |
+| `ctrl+shift+r` in a session | Ask a cheap model for a name and open the rename box holding it. One request, no retry; on failure the name is left untouched and the reason is shown (`~/.pi/agent/session-title.json` picks the model) |
+| `ctrl+shift+p` | Toggle plan mode (moved off `ctrl+shift+r`) |
 
 Pi-kit's `config/keybindings.json` binds `app.thinking.cycle` to `ctrl+shift+e`, leaving `shift+tab` for the inbox. For an existing installation, set `"app.thinking.cycle": ["ctrl+shift+e"]` in `~/.pi/agent/keybindings.json` and run `/reload`. `/thinking` also opens the level picker. In iTerm2, enable CSI u key reporting so Ctrl+Shift+E is distinct from Ctrl+E.
 
@@ -64,7 +66,8 @@ Pi-kit's `config/keybindings.json` binds `app.thinking.cycle` to `ctrl+shift+e`,
 | `1` `2` `3` `4` | Inbox · Archived · All · Filtered |
 | `/` | Full-text search (type, `enter` keeps the filter, `esc` clears it) |
 | `r` | Rename session inline in the list (type a new name, or `↑` to fill in the current one) · `enter` save · `esc` cancel. Works on agents still working or not saved yet: the agent process applies the name itself within ~1s (or the window applies it when the run ends) |
-| `R` / `ctrl+r` | Refresh now (auto-refreshes every 2.5s) |
+| `ctrl+r` | Rename the selected session with a model-suggested name: one cheap call, then the rename box opens holding the suggestion (`enter` accepts, `esc` discards). On failure the name is untouched and the reason is flashed |
+| `R` / `ctrl+shift+r` | Refresh now (auto-refreshes every 2.5s) |
 | `?` | This help |
 | `esc` / `q` | Close (first `esc` clears an active filter) |
 

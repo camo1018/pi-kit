@@ -22,7 +22,8 @@
  *   p              pin / unpin   a           archive / unarchive (done)
  *   tab / 1 2 3 4  Inbox · Archived · All · Filtered    /  search (full-text)
  *   x              filter out / back in (overrides the rules in ~/.pi/agent/inbox-filters.json)
- *   r              rename        R / ctrl+r  refresh       esc / q  close
+ *   r              rename        ctrl+r     rename (model-suggested name)
+ *   R / ctrl+shift+r  refresh     esc / q    close
  *
  * Status is derived from each session file's tail plus a live registry that
  * every running Pi process (with this extension) keeps updated:
@@ -60,6 +61,7 @@ import {
 	type WorkerLink,
 } from "./families.ts";
 import { promptAutocomplete } from "../../lib/prompt-autocomplete.ts";
+import { suggestForFile } from "../../lib/session-title-model.ts";
 import {
 	type CacheEntry,
 	type CachedRecord,
@@ -2026,6 +2028,8 @@ class InboxComponent {
 	private searching = false;
 	/** Inline rename of the selected row (edited in place, no trip to pi's chat view). */
 	private renaming?: { id: string; input: Input; current: string };
+	/** Row id currently awaiting a model-suggested name, if any. */
+	private suggesting?: string;
 	private loading = false;
 	/** Set once archived sessions have been parsed at least once (refresh keeps them warm). */
 	private archivedLoaded = false;
@@ -2046,6 +2050,8 @@ class InboxComponent {
 		private atHome = false,
 		/** Persists a new session name; throws on failure. */
 		private onRename?: (row: Row, name: string) => void,
+		/** Asks for a model-suggested name for a row; undefined means the call failed. */
+		private onSuggest?: (row: Row) => Promise<string | undefined>,
 	) {
 		this.rows = initialRows;
 		this.rebuild();
@@ -2390,9 +2396,10 @@ class InboxComponent {
 	}
 
 	/** Inline rename of the selected row. The box starts empty; ↑ fills in the current name. */
-	private startRename(row: Row) {
+	private startRename(row: Row, prefill?: string) {
 		const current = row.info.name || cleanTitle(row.title).slice(0, 60);
 		const input = new Input({ prompt: this.theme.fg("accent", "✎ ") });
+		if (prefill) input.setValue(prefill);
 		const id = row.info.id;
 		input.onEscape = () => {
 			this.renaming = undefined;
@@ -2415,6 +2422,38 @@ class InboxComponent {
 			void this.refresh();
 		};
 		this.renaming = { id, input, current };
+	}
+
+	/**
+	 * Ask a cheap model for a name for the selected row, then open the rename box
+	 * holding it. One request, no retry; on failure the row's name is untouched
+	 * and the reason lands in the flash line.
+	 */
+	private async startSuggest(row: Row) {
+		if (!this.onSuggest) return this.say("suggest unavailable");
+		if (this.suggesting) return this.say("already suggesting…");
+		if (!row.info.path) return this.say("this session isn't saved yet");
+		this.suggesting = row.info.id;
+		this.say("✦ suggesting a name…");
+		this.tui.requestRender();
+		let title: string | undefined;
+		let reason: string | undefined;
+		try {
+			title = await this.onSuggest(row);
+		} catch (e) {
+			reason = e instanceof Error ? e.message : String(e);
+		} finally {
+			this.suggesting = undefined;
+		}
+		const target = this.rows.find((r) => r.info.id === row.info.id) ?? row;
+		if (!title) {
+			// Never fall back to a blank name: the current one is better than nothing.
+			this.say(`⚠ auto-title failed${reason ? `: ${reason}` : ""} — name unchanged`);
+			this.tui.requestRender();
+			return;
+		}
+		this.startRename(target, title);
+		this.tui.requestRender();
 	}
 
 	private renameInput(data: string) {
@@ -2593,6 +2632,11 @@ class InboxComponent {
 			if (row) this.toggleUnread(row);
 		} else if (ch === "r") {
 			if (row) this.startRename(row);
+		} else if (matchesKey(data, "ctrl+r")) {
+			// ctrl+r = rename with a model-suggested name. It must be its own branch:
+			// ctrl+r produces NO printable char (legacy 0x12 is < 32, Kitty CSI-u
+			// decodes to nothing), so `ch === "r"` is never true for it.
+			if (row) void this.startSuggest(row);
 		} else if (ch === "d") {
 			// "d" = move to another directory (was a third archive spelling; D is gone).
 			if (row && !isRunning(row.bg) && orchestrating())
@@ -2607,7 +2651,12 @@ class InboxComponent {
 				);
 		} else if (ch === "?") {
 			this.done({ action: "help" });
-		} else if (ch === "R" || matchesKey(data, "ctrl+r")) {
+		} else if (
+			ch === "R" ||
+			matchesKey(data, "ctrl+shift+r")
+		) {
+			// R and ctrl+shift+r both mean refresh. `ch` is undefined for the ctrl
+			// form, so the modifier check is what actually fires there.
 			this.say("refreshing…");
 			void this.refresh();
 		}
@@ -3116,6 +3165,7 @@ class InboxComponent {
 							k("tab", "view"),
 							k("/", "search"),
 							k("r", "rename"),
+							k("ctrl+r", "✦ rename"),
 							k("?", "help"),
 							k("Q", "leave orchestrator"),
 						].join(th.fg("dim", " · "))
@@ -3139,6 +3189,7 @@ class InboxComponent {
 							k("tab", "view"),
 							k("/", "search"),
 							k("r", "rename"),
+							k("ctrl+r", "✦ rename"),
 							k("?", "help"),
 							k("esc", "close"),
 						].join(th.fg("dim", " · "));
@@ -6403,6 +6454,13 @@ export default function (pi: ExtensionAPI) {
 										row.info.path,
 									).appendSessionInfo(name);
 							},
+							(row) =>
+								suggestForFile(ctx, row.info.path!).then((o) => {
+									// Undefined means "no suggestion": the caller keeps the old name
+									// and shows the reason rather than inventing one.
+									if (!o.ok) throw new Error(o.reason);
+									return o.title;
+								}),
 						);
 					},
 					{ overlay: true, overlayOptions: overlayOpts() },

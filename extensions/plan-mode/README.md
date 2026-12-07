@@ -19,7 +19,7 @@ Read-only exploration mode for safe code analysis.
 - `/plan-execute` - Execute the extracted plan and track its progress
 - `/plan-refine` - Refine the extracted plan in an interactive editor
 - `/todos` - Show current plan progress and saved file path
-- `Ctrl+Shift+R` - Toggle plan mode (shortcut)
+- `Ctrl+Shift+P` - Toggle plan mode (shortcut)
 
 ## Usage
 

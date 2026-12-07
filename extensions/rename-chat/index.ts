@@ -23,6 +23,7 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { getAgent } from "../../lib/inbox-agents.ts";
+import { suggestForFile } from "../../lib/session-title-model.ts";
 
 /** Root of all session files: ~/.pi/agent/sessions (one dir per cwd, slugged). */
 const SESSIONS_DIR = path.join(getAgentDir(), "sessions");
@@ -306,6 +307,44 @@ export default function renameChatExtension(pi: ExtensionAPI) {
 			}
 			pi.setSessionName(auto.slice(0, 200));
 			ctx.ui.notify(`Session renamed: ${auto.slice(0, 200)}`, "info");
+		},
+	});
+
+	// ctrl+shift+r: ask a cheap model for a name and open the rename box holding
+	// it. Deliberately a prompt and not a silent write -- a suggestion you did not
+	// see is worse than no suggestion, and Enter accepts it in one keystroke.
+	// (Plan mode moved to ctrl+shift+p to free this key.)
+	pi.registerShortcut("ctrl+shift+r", {
+		description: "Suggest a session name with a cheap model",
+		handler: async (ctx) => {
+			const file = ctx.sessionManager.getSessionFile();
+			if (!file) {
+				ctx.ui.notify("No session file yet — nothing to summarise.", "warning");
+				return;
+			}
+			ctx.ui.setStatus("session-title", "✦ suggesting a name…");
+			const outcome = await suggestForFile(ctx, file);
+			ctx.ui.setStatus("session-title", undefined);
+
+			if (!outcome.ok) {
+				// Loud, and the name is untouched: this is the whole failure contract.
+				ctx.ui.notify(`Auto-title failed: ${outcome.reason}`, "error");
+				return;
+			}
+			const ask = renameAsker(ctx);
+			const current = pi.getSessionName() ?? "";
+			const answer = await ask(
+				`Rename session (✦ suggested in ${Math.round(outcome.ms / 100) / 10}s)`,
+				outcome.title,
+			);
+			if (answer === undefined || answer === null) {
+				ctx.ui.notify("Suggestion discarded — name unchanged.", "info");
+				return;
+			}
+			const next = cleanName(answer);
+			if (!next || next === cleanName(current)) return;
+			pi.setSessionName(next);
+			ctx.ui.notify(`Session renamed: ${next}`, "info");
 		},
 	});
 
