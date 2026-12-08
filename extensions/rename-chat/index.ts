@@ -282,14 +282,54 @@ export default function renameChatExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	// ONE rename key. ctrl+r opens the box; inside it, ctrl+s asks a cheap model
-	// for a name and applies it immediately (fire and forget). `/rename` is the
-	// same flow, so there is a way in from anywhere without a second shortcut.
+	// RENAME = ctrl+r. The box opens; inside it, ctrl+s asks a cheap model and
+	// fills the box so the name can be edited before saving.
 	const rename = renameFlow(pi);
 	pi.registerShortcut("ctrl+r", {
 		description: "Rename this session (ctrl+s inside = suggest a name)",
 		handler: async (ctx) => rename(ctx),
 	});
+
+	// QUICK AUTO-TITLE = ctrl+shift+r. Skips the box: one call, name applied, no
+	// prompt. The pair is deliberate -- ctrl+r when you want to see/edit the
+	// name, ctrl+shift+r when you just want it named.
+	pi.registerShortcut("ctrl+shift+r", {
+		description: "Auto-title this session from a cheap model (no prompt)",
+		handler: async (ctx) => autoTitle(pi, ctx),
+	});
+}
+
+/**
+ * Fire-and-forget auto-title: ask, validate, apply. No box.
+ *
+ * Every failure path leaves the current name alone and says why, so a dead
+ * model or a refused suggestion can never blank a session name.
+ */
+export async function autoTitle(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	/** Injectable so the contract below is testable without a model. */
+	suggest: (ctx: ExtensionContext, target: { file?: string } | undefined) => Promise<{ title?: string; reason?: string }> = suggestFor,
+): Promise<void> {
+	const hook = (globalThis as any)[Symbol.for("pi.inbox.rename-target")];
+	const target = typeof hook === "function" ? hook(ctx) : undefined;
+	ctx.ui.setStatus("session-title", "✦ suggesting a name…");
+	const r = await suggest(ctx, target ? { file: target.file } : undefined);
+	ctx.ui.setStatus("session-title", undefined);
+	if (!r.title) {
+		// The reason is the whole point of surfacing this as a notification.
+		ctx.ui.notify(`Auto-title failed: ${r.reason ?? "no suggestion"}`, "error");
+		return;
+	}
+	if (target) {
+		// Renamed through the inbox hook so background agents and the viewed
+		// session use exactly the same write path as a hand rename.
+		const message = target.apply(r.title);
+		if (message) ctx.ui.notify(message, "info");
+		return;
+	}
+	pi.setSessionName(cleanName(r.title));
+	ctx.ui.notify(`Session renamed: ${cleanName(r.title)}`, "info");
 }
 
 /**

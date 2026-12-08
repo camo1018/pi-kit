@@ -23,6 +23,7 @@
  *   tab / 1 2 3 4  Inbox · Archived · All · Filtered    /  search (full-text)
  *   x              filter out / back in (overrides the rules in ~/.pi/agent/inbox-filters.json)
  *   r              rename        ctrl+r     rename (suggested name, fire & forget)
+ *                     (in a SESSION: ctrl+shift+r = auto-title with no prompt)
  *   R / ctrl+shift+r  refresh     esc / q    close
  *
  * Status is derived from each session file's tail plus a live registry that
