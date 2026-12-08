@@ -22,7 +22,7 @@
  *   p              pin / unpin   a           archive / unarchive (done)
  *   tab / 1 2 3 4  Inbox · Archived · All · Filtered    /  search (full-text)
  *   x              filter out / back in (overrides the rules in ~/.pi/agent/inbox-filters.json)
- *   r              rename        ctrl+r     rename (model-suggested name)
+ *   r              rename        ctrl+r     rename (suggested name, fire & forget)
  *   R / ctrl+shift+r  refresh     esc / q    close
  *
  * Status is derived from each session file's tail plus a live registry that
@@ -2396,10 +2396,9 @@ class InboxComponent {
 	}
 
 	/** Inline rename of the selected row. The box starts empty; ↑ fills in the current name. */
-	private startRename(row: Row, prefill?: string) {
+	private startRename(row: Row) {
 		const current = row.info.name || cleanTitle(row.title).slice(0, 60);
 		const input = new Input({ prompt: this.theme.fg("accent", "✎ ") });
-		if (prefill) input.setValue(prefill);
 		const id = row.info.id;
 		input.onEscape = () => {
 			this.renaming = undefined;
@@ -2425,9 +2424,10 @@ class InboxComponent {
 	}
 
 	/**
-	 * Ask a cheap model for a name for the selected row, then open the rename box
-	 * holding it. One request, no retry; on failure the row's name is untouched
-	 * and the reason lands in the flash line.
+	 * Ask a cheap model for a name for the selected row and APPLY it. One request,
+	 * no retry, no prompt: fire and forget. Renaming again is the undo, and `r`
+	 * is there for hand-editing, so an extra confirmation step would only be a
+	 * second keypress for the common case.
 	 */
 	private async startSuggest(row: Row) {
 		if (!this.onSuggest) return this.say("suggest unavailable");
@@ -2452,8 +2452,20 @@ class InboxComponent {
 			this.tui.requestRender();
 			return;
 		}
-		this.startRename(target, title);
-		this.tui.requestRender();
+		// Apply it directly. The row updates and the file is written exactly as the
+		// hand-edit path does, just without the box.
+		try {
+			this.onRename?.(target, title);
+		} catch (e) {
+			this.say(`⚠ auto-title failed: ${e instanceof Error ? e.message : String(e)}`);
+			this.tui.requestRender();
+			return;
+		}
+		target.info.name = title;
+		target.title = title;
+		this.say(`✎ ${title}`);
+		this.rebuild();
+		void this.refresh();
 	}
 
 	private renameInput(data: string) {
@@ -3511,7 +3523,7 @@ function restoreName(input: Input, name: string) {
  * orchestrator mode instead of dropping back to the chat view. The box starts empty; ↑ fills in the
  * current name on demand.
  */
-class RenamePromptComponent implements Focusable {
+export class RenamePromptComponent implements Focusable {
 	private input = new Input();
 	private current: string;
 	private error?: string;
@@ -3531,22 +3543,57 @@ class RenamePromptComponent implements Focusable {
 		private title: string,
 		private detail: string,
 		current: string,
-		/** "(empty = …)" hint: an empty box means auto-title rather than a no-op. */
-		private emptyHint?: string,
+		/**
+		 * Asks a cheap model for a name and fills the box with it. Undefined when
+		 * the inbox has no suggester installed, in which case the key is hidden.
+		 */
+		private onSuggest?: () => Promise<string | undefined>,
 	) {
 		this.current = current;
 		this.input.onSubmit = (value) => {
-			// An empty box is only a mistake when it has no meaning (auto-title is one).
-			if (value.trim() || this.emptyHint) return this.done(value);
-			this.error = "type a name — or ↑ to reuse the current one";
+			// An empty box is never meaningful now: auto-title is its own key.
+			if (value.trim()) return this.done(value);
+			this.error = "type a name · ↑ current · ctrl+s suggest";
 			this.tui.requestRender();
 		};
 	}
 
+	private suggesting = false;
+
 	invalidate() {}
+
+	/** ctrl+s: ask the model, then put the answer in the box for editing or enter. */
+	private async suggest() {
+		if (!this.onSuggest || this.suggesting) return;
+		this.suggesting = true;
+		this.error = undefined;
+		this.tui.requestRender();
+		let title: string | undefined;
+		try {
+			title = await this.onSuggest();
+		} catch (e) {
+			this.error = e instanceof Error ? e.message : String(e);
+		} finally {
+			this.suggesting = false;
+		}
+		if (title) {
+			this.input.setValue(title);
+			// setValue only clamps the cursor, so a fresh box leaves it at 0 and
+			// typing would PREPEND to the suggestion. End of line is where someone
+			// appending to a name expects to be.
+			this.input.handleInput("\x05");
+		}
+		// A failed suggestion leaves the box as it was and says why in the footer.
+		else if (!this.error) this.error = "no suggestion — see the notification";
+		this.tui.requestRender();
+	}
 
 	handleInput(data: string) {
 		if (matchesKey(data, "escape")) return this.done(undefined);
+		if (this.onSuggest && matchesKey(data, "ctrl+s")) {
+			void this.suggest();
+			return;
+		}
 		if (matchesKey(data, "up")) {
 			this.error = undefined;
 			restoreName(this.input, this.current);
@@ -3573,7 +3620,6 @@ class RenamePromptComponent implements Focusable {
 				b("╮"),
 		];
 		out.push(line(` ${th.fg("dim", this.detail)}`));
-		if (this.emptyHint) out.push(line(` ${th.fg("dim", this.emptyHint)}`));
 		out.push(line(""));
 		this.input.focused = this._focused;
 		out.push(line(` ${this.input.render(Math.max(10, innerW - 2))[0] ?? ""}`));
@@ -3581,12 +3627,17 @@ class RenamePromptComponent implements Focusable {
 		while (out.length < rows - 2) out.push(line(""));
 		const foot = this.error
 			? th.fg("error", ` ✗ ${this.error}`)
-			: [
-					`${th.fg("accent", "type")} ${th.fg("dim", "to edit")}`,
-					`${th.fg("accent", "↑")} ${th.fg("dim", "current name")}`,
-					`${th.fg("accent", "enter")} ${th.fg("dim", "save")}`,
-					`${th.fg("accent", "esc")} ${th.fg("dim", "cancel")}`,
-				].join(th.fg("dim", " · "));
+			: this.suggesting
+				? `${th.fg("accent", "✦")} ${th.fg("dim", "suggesting a name…")}`
+				: [
+						`${th.fg("accent", "type")} ${th.fg("dim", "to edit")}`,
+						`${th.fg("accent", "↑")} ${th.fg("dim", "current name")}`,
+						...(this.onSuggest
+							? [`${th.fg("accent", "ctrl+s")} ${th.fg("dim", "suggest a name")}`]
+							: []),
+						`${th.fg("accent", "enter")} ${th.fg("dim", "save")}`,
+						`${th.fg("accent", "esc")} ${th.fg("dim", "cancel")}`,
+					].join(th.fg("dim", " · "));
 		out.push(line(` ${foot}`));
 		out.push(b(`╰${"─".repeat(innerW)}╯`));
 		return out.slice(0, rows).map((l) => truncateToWidth(l, width));
@@ -4977,25 +5028,17 @@ export default function (pi: ExtensionAPI) {
 		const visit = visitState().visit;
 		if (t?.kind !== "new" && visit) {
 			return {
-				label: "Rename session (empty = auto-title)",
+				label: "Rename session",
 				current: getAgent(visit.id)?.title ?? visit.title,
 				apply: (name: string) => {
-					const sm = SessionManager.open(visit.file);
-					const first = sm
-						.getBranch()
-						.find(
-							(e: any) =>
-								e.type === "message" &&
-								e.message?.role === "user",
-						) as any;
-					const title =
-						name ||
-						cleanTitle(
-							messageText(first?.message?.content) || "",
-						).slice(0, 200);
-					if (!title) return "No user message yet — pass a title.";
+					// The box refuses an empty submit (auto-title is ctrl+s inside it), so
+					// a name always arrives here. The old cleanTitle fallback is gone: it
+					// rejected any sentence over 12 words, so "empty" silently failed for
+					// most real openings instead of titling the session.
+					const title = name.replace(/[\r\n]+/g, " ").trim().slice(0, 200);
+					if (!title) return undefined;
 					if (getAgent(visit.id)) renameAgent(visit.id, title);
-					else sm.appendSessionInfo(title);
+					else SessionManager.open(visit.file).appendSessionInfo(title);
 					visit.title = title;
 					return `Session renamed: ${title}`;
 				},
@@ -5018,7 +5061,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (t?.kind !== "new" && !home) return undefined;
 		return {
-			label: "Name the new agent (empty = from its prompt)",
+			label: "Name the new agent",
 			current: getNextAgentName(),
 			apply: (name: string) => {
 				setNextAgentName(name);
@@ -5039,7 +5082,7 @@ export default function (pi: ExtensionAPI) {
 	 */
 	async function promptRename(
 		ctx: ExtensionContext,
-		opts: { title: string; detail: string; current: string; emptyHint?: string },
+		opts: { title: string; detail: string; current: string; onSuggest?: () => Promise<string | undefined> },
 	): Promise<string | undefined> {
 		if (ctx.mode !== "tui" || !ctx.hasUI)
 			return ctx.ui.input(opts.title, opts.current);
@@ -5053,7 +5096,7 @@ export default function (pi: ExtensionAPI) {
 					opts.title,
 					opts.detail,
 					opts.current,
-					opts.emptyHint,
+					opts.onSuggest,
 				)
 			),
 			{ overlay: true, overlayOptions: overlayOpts() },
@@ -5064,13 +5107,13 @@ export default function (pi: ExtensionAPI) {
 	// filled in rather than in a placeholder.
 	(globalThis as any)[Symbol.for("pi.inbox.rename-prompt")] = (
 		ctx: ExtensionContext,
-		opts: { title: string; current: string; emptyHint?: string },
+		opts: { title: string; current: string; onSuggest?: () => Promise<string | undefined> },
 	) =>
 		promptRename(ctx, {
 			title: opts.title,
 			detail: `Current: ${opts.current || "(none)"}`,
 			current: opts.current,
-			emptyHint: opts.emptyHint,
+			onSuggest: opts.onSuggest,
 		});
 
 	async function pickGroup(

@@ -112,11 +112,6 @@ function cleanName(name: string): string {
 	return name.replace(/[\r\n]+/g, " ").trim().slice(0, 200);
 }
 
-/** `"… (empty = auto-title)"` labels mean an empty box is meaningful, so the prompt allows it. */
-function autoTitleHint(label: string): string | undefined {
-	return /empty =/.test(label) ? "empty = auto-title" : undefined;
-}
-
 /**
  * Open the rename box. The inbox extension registers `pi.inbox.rename-prompt` for a full-screen
  * prompt whose box starts empty and fills in the current name on ↑; without it, pi's own dialog
@@ -124,12 +119,33 @@ function autoTitleHint(label: string): string | undefined {
  */
 function renameAsker(
 	ctx: ExtensionContext,
-): (title: string, current: string, emptyHint?: string) => Promise<string | undefined> {
+): (
+	title: string,
+	current: string,
+	onSuggest?: () => Promise<string | undefined>,
+) => Promise<string | undefined> {
 	const prompt = (globalThis as any)[Symbol.for("pi.inbox.rename-prompt")];
-	return (title, current, emptyHint) =>
+	return (title, current, onSuggest) =>
 		typeof prompt === "function"
-			? prompt(ctx, { title, current, emptyHint })
+			? prompt(ctx, { title, current, onSuggest })
+			// No inbox installed: no in-box suggest key, so ctrl+r is just a box.
 			: ctx.ui.input(title, current);
+}
+
+/**
+ * Ask a cheap model for a name for the session this flow is renaming.
+ *
+ * Returns undefined when there is nothing to summarise, and never throws: the
+ * prompt shows the reason in its own footer rather than dying.
+ */
+async function suggestFor(
+	ctx: ExtensionContext,
+	target: { id?: string; file?: string } | undefined,
+): Promise<{ title?: string; reason?: string }> {
+	const file = target?.file ?? ctx.sessionManager.getSessionFile();
+	if (!file) return { reason: "this session isn't saved yet" };
+	const outcome = await suggestForFile(ctx, file);
+	return outcome.ok ? { title: outcome.title } : { reason: outcome.reason };
 }
 
 export default function renameChatExtension(pi: ExtensionAPI) {
@@ -259,135 +275,77 @@ export default function renameChatExtension(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("rename", {
-		description: "Rename this session (usage: /rename [title] — empty title auto-titles)",
+		description: "Rename this session (usage: /rename [title]; ctrl+s in the box = suggest)",
 		handler: async (args, ctx) => {
-			// Interactive naming follows the viewed session. The model-facing
-			// tool above deliberately stays bound to its executing session.
-			const hook = (globalThis as any)[Symbol.for("pi.inbox.rename-target")];
-			const target = typeof hook === "function" ? hook(ctx) : undefined;
-			const ask = renameAsker(ctx);
-			const clean = cleanName;
+			// Same flow as ctrl+r, so the two cannot drift apart.
+			await renameFlow(pi)(ctx, args);
+		},
+	});
 
-			if (target) {
-				if (args.trim()) {
-					const message = target.apply(clean(args));
-					if (message) ctx.ui.notify(message, "info");
-					return;
-				}
-				const name = await ask(
-					target.label,
-					target.current ?? "",
-					autoTitleHint(target.label),
-				);
-				if (name === undefined || name === null) return;
-				const message = target.apply(clean(name));
+	// ONE rename key. ctrl+r opens the box; inside it, ctrl+s asks a cheap model
+	// for a name and applies it immediately (fire and forget). `/rename` is the
+	// same flow, so there is a way in from anywhere without a second shortcut.
+	const rename = renameFlow(pi);
+	pi.registerShortcut("ctrl+r", {
+		description: "Rename this session (ctrl+s inside = suggest a name)",
+		handler: async (ctx) => rename(ctx),
+	});
+}
+
+/**
+ * The one rename entry point behind `ctrl+r` and `/rename`.
+ *
+ * Auto-titling is a KEY INSIDE the box (`ctrl+s`), not a separate shortcut: the
+ * box is already open, the user is already looking at a name, and a second
+ * top-level key to do the same thing was one concept too many.
+ *
+ * Fire and forget applies to the model, not to hand-editing: pressing
+ * ctrl+s asks the model and APPLIES the answer without a second prompt. Esc
+ * only cancels the BOX, never a suggestion already accepted.
+ */
+function renameFlow(pi: ExtensionAPI) {
+	return async (ctx: ExtensionContext, preset?: string): Promise<void> => {
+		// Interactive naming follows the viewed session; the model-facing tool
+		// deliberately stays bound to its own session.
+		const hook = (globalThis as any)[Symbol.for("pi.inbox.rename-target")];
+		const target = typeof hook === "function" ? hook(ctx) : undefined;
+		const ask = renameAsker(ctx);
+
+		if (target) {
+			if (preset?.trim()) {
+				const message = target.apply(cleanName(preset));
 				if (message) ctx.ui.notify(message, "info");
 				return;
 			}
-			const title = args.trim();
-			if (title) {
-				pi.setSessionName(title);
-				ctx.ui.notify(`Session renamed: ${title}`, "info");
-				return;
-			}
-			// No args: ask in a box that already holds the current name. Submitting it unchanged is
-			// a no-op; clearing it auto-titles from the first user message.
-			const file = ctx.sessionManager.getSessionFile();
 			const name = await ask(
-				"Rename session",
-				pi.getSessionName() ?? "",
-				"empty = auto-title",
+				target.label,
+				target.current ?? "",
+				async () => {
+					const r = await suggestFor(ctx, { file: target.file });
+					return r.title;
+				},
 			);
 			if (name === undefined || name === null) return;
-			const next = clean(name);
-			const auto = next || (file ? titleFromFirstMessage(file) : undefined) || "";
-			if (!auto) {
-				ctx.ui.notify("No user message yet — pass a title: /rename <title>", "warning");
-				return;
-			}
-			pi.setSessionName(auto.slice(0, 200));
-			ctx.ui.notify(`Session renamed: ${auto.slice(0, 200)}`, "info");
-		},
-	});
+			const message = target.apply(cleanName(name));
+			if (message) ctx.ui.notify(message, "info");
+			return;
+		}
 
-	// ctrl+shift+r: ask a cheap model for a name and open the rename box holding
-	// it. Deliberately a prompt and not a silent write -- a suggestion you did not
-	// see is worse than no suggestion, and Enter accepts it in one keystroke.
-	// (Plan mode moved to ctrl+shift+p to free this key.)
-	pi.registerShortcut("ctrl+shift+r", {
-		description: "Suggest a session name with a cheap model",
-		handler: async (ctx) => {
-			const file = ctx.sessionManager.getSessionFile();
-			if (!file) {
-				ctx.ui.notify("No session file yet — nothing to summarise.", "warning");
-				return;
-			}
-			ctx.ui.setStatus("session-title", "✦ suggesting a name…");
-			const outcome = await suggestForFile(ctx, file);
-			ctx.ui.setStatus("session-title", undefined);
-
-			if (!outcome.ok) {
-				// Loud, and the name is untouched: this is the whole failure contract.
-				ctx.ui.notify(`Auto-title failed: ${outcome.reason}`, "error");
-				return;
-			}
-			const ask = renameAsker(ctx);
-			const current = pi.getSessionName() ?? "";
-			const answer = await ask(
-				`Rename session (✦ suggested in ${Math.round(outcome.ms / 100) / 10}s)`,
-				outcome.title,
-			);
-			if (answer === undefined || answer === null) {
-				ctx.ui.notify("Suggestion discarded — name unchanged.", "info");
-				return;
-			}
-			const next = cleanName(answer);
-			if (!next || next === cleanName(current)) return;
-			pi.setSessionName(next);
-			ctx.ui.notify(`Session renamed: ${next}`, "info");
-		},
-	});
-
-	// ctrl+r: prompt for a new name for the current session (main editor only;
-	// the /resume picker keeps its own ctrl+r rename for the selected row).
-	pi.registerShortcut("ctrl+r", {
-		description: "Rename current session",
-		handler: async (ctx) => {
-			const ask = renameAsker(ctx);
-			const clean = cleanName;
-			// Orchestrator: name the viewed session or a pending new agent. Both boxes start empty;
-			// ↑ fills in the current name on demand.
-			const hook = (globalThis as any)[Symbol.for("pi.inbox.rename-target")];
-			const inbox = typeof hook === "function" ? hook(ctx) : undefined;
-			if (inbox) {
-				const v = await ask(
-					inbox.label,
-					inbox.current ?? "",
-					autoTitleHint(inbox.label),
-				);
-				if (v === undefined || v === null) return;
-				const msg = inbox.apply(clean(v));
-				if (msg) ctx.ui.notify(msg, "info");
-				return;
-			}
-			const current = pi.getSessionName() ?? "";
-			const input = await ask("Rename session", current, "empty = auto-title");
-			// esc / cancel
-			if (input === undefined || input === null) return;
-			let title = clean(input);
-			// Submitting the name unchanged saves nothing (and avoids a pointless session_info entry).
-			if (title === clean(current)) return;
-			if (!title) {
-				const file = ctx.sessionManager.getSessionFile();
-				title = (file ? titleFromFirstMessage(file) : undefined) ?? "";
-				if (!title) {
-					ctx.ui.notify("No user message yet to auto-title from — type a name.", "warning");
-					return;
-				}
-			}
-			title = title.slice(0, 200);
-			pi.setSessionName(title);
-			ctx.ui.notify(`Session renamed: ${title}`, "info");
-		},
-	});
+		if (preset?.trim()) {
+			pi.setSessionName(cleanName(preset));
+			ctx.ui.notify(`Session renamed: ${cleanName(preset)}`, "info");
+			return;
+		}
+		const current = pi.getSessionName() ?? "";
+		const next = await ask("Rename session", current, async () => {
+			const r = await suggestFor(ctx, undefined);
+			return r.title;
+		});
+		if (next === undefined || next === null) return;
+		const title = cleanName(next);
+		// Submitting the current name unchanged saves nothing.
+		if (!title || title === cleanName(current)) return;
+		pi.setSessionName(title);
+		ctx.ui.notify(`Session renamed: ${title}`, "info");
+	};
 }
