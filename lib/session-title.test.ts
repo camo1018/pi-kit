@@ -83,20 +83,38 @@ test("cleanTitle caps an over-long single clause at a word boundary", () => {
 
 // ───────────────────────────── readTranscript ─────────────────────────────
 
-test("readTranscript picks the opener and the recent prompts, skipping assistant turns", () => {
+test("readTranscript picks the opener and the recent prompts, and only the LAST assistant reply", () => {
 	const jsonl =
 		SESSION_LINE +
 		userLine("Discuss this question with me before I answer it.") +
 		assistantLine("Sure, here is a long explanation that should not be sampled.") +
 		userLine("Now implement it with tests.") +
+		assistantLine("Implemented, and the gate is green.") +
 		userLine("Also rename the session.");
 	const sample = readTranscript(jsonl);
 	assert.ok(sample);
 	assert.equal(sample!.opener, "Discuss this question with me before I answer it.");
 	assert.deepEqual(sample!.recent, ["Now implement it with tests.", "Also rename the session."]);
-	// Assistant text must never be in the sample.
+	// Earlier assistant replies stay out; the final one is the point.
 	assert.ok(!JSON.stringify(sample).includes("long explanation"));
+	assert.equal(sample!.lastAssistant, "Implemented, and the gate is green.");
 	assert.equal(sample!.turns, 3);
+});
+
+test("readTranscript omits the assistant tail when there is none", () => {
+	const sample = readTranscript(userLine("only a prompt"));
+	assert.ok(sample);
+	assert.equal(sample!.lastAssistant, undefined);
+});
+
+test("the assistant tail is clipped much shorter than a prompt", () => {
+	const long = "x".repeat(5000);
+	const sample = readTranscript(userLine("p") + assistantLine(long));
+	assert.ok(sample);
+	assert.ok(
+		sample!.lastAssistant!.length <= 600,
+		`tail was ${sample!.lastAssistant!.length} chars`,
+	);
 });
 
 test("readTranscript strips skill and slash-command decoration from the opener", () => {
@@ -341,4 +359,50 @@ test("a suspiciously low cap is named in the empty-response reason", async () =>
 	);
 	assert.equal(out.ok, false);
 	assert.match(out.ok === false ? out.reason : "", /may be too low for a reasoning model/);
+});
+
+// ─────────────────── precedence: later prompts are the current work ───────────────────
+
+test("the prompt tells the model the later prompts win", () => {
+	// This is the actual defect being fixed: an opener dense with proper nouns
+	// (54% of the content, 22 identifiers vs the tail's 4) outweighed six later
+	// prompts, so a session that drifted kept its opening ticket's name forever.
+	const p = buildTitlePrompt({
+		opener: "OPENER",
+		recent: ["LATER"],
+		turns: 2,
+	});
+	assert.match(p, /opening prompt is only BACKGROUND/i);
+	assert.match(p, /later prompts are the CURRENT work/i);
+	assert.match(p, /name THAT/i);
+});
+
+test("the opener is labelled background and the later prompts current work", () => {
+	const p = buildTitlePrompt({ opener: "OPENER", recent: ["LATER"], turns: 2 });
+	assert.match(p, /Opening prompt \(background\): OPENER/);
+	assert.match(p, /Later prompts, oldest first \(current work\)/);
+});
+
+test("with no later prompts the opener is not mislabelled as background", () => {
+	// Telling the model to prefer later prompts when there are none is an
+	// instruction it cannot follow.
+	const p = buildTitlePrompt({ opener: "ONLY", recent: [], turns: 1 });
+	assert.match(p, /only prompt: ONLY/);
+	assert.ok(!/BACKGROUND/.test(p), "no earlier/later distinction to draw");
+});
+
+test("the assistant tail is included and labelled as the conclusion", () => {
+	const p = buildTitlePrompt({
+		opener: "OPENER",
+		recent: ["LATER"],
+		lastAssistant: "What it arrived at",
+		turns: 2,
+	});
+	assert.match(p, /most recent reply/);
+	assert.match(p, /What it arrived at/);
+});
+
+test("the tail is omitted entirely when the session has no assistant text", () => {
+	const p = buildTitlePrompt({ opener: "OPENER", recent: ["LATER"], turns: 2 });
+	assert.ok(!/most recent reply/.test(p));
 });

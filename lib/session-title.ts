@@ -19,7 +19,13 @@ export interface TranscriptSample {
 	opener: string;
 	/** A few of the most recent user prompts, oldest first — what it became. */
 	recent: string[];
-	/** Total user/assistant turns seen, so the prompt can say how long the session is. */
+	/**
+	 * The last thing the assistant said, trimmed. The single highest-signal line
+	 * about what the session concluded, and the cheapest way to disambiguate a
+	 * session that drifted from its opening question.
+	 */
+	lastAssistant?: string;
+	/** How many user prompts the session has. */
 	turns: number;
 }
 
@@ -27,6 +33,8 @@ export interface TranscriptSample {
 export const MAX_PROMPT_CHARS = 1200;
 /** Ceiling on the whole sampled transcript. */
 export const MAX_SAMPLE_CHARS = 8000;
+/** Ceiling on the assistant tail: enough to say what concluded, no more. */
+export const MAX_ASSISTANT_CHARS = 600;
 /** Default cap on the returned name. */
 export const MAX_TITLE_CHARS = 60;
 
@@ -52,12 +60,17 @@ function messageText(content: unknown): string | undefined {
 	return parts.join("\n").trim() || undefined;
 }
 
-/** Truncate on a word boundary when we can, so the model never reads half a word. */
+/**
+ * Truncate on a word boundary when we can, so the model never reads half a word.
+ *
+ * The result never exceeds `max`: the ellipsis is included in the budget, so a
+ * caller's cap is a real ceiling rather than max+1.
+ */
 function clip(text: string, max: number): string {
 	if (text.length <= max) return text;
-	const cut = text.slice(0, max);
+	const cut = text.slice(0, max - 1);
 	const space = cut.lastIndexOf(" ");
-	return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
+	return `${(space > (max - 1) * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
 /**
@@ -76,6 +89,7 @@ export function readTranscript(
 	const maxChars = opts.maxChars ?? MAX_SAMPLE_CHARS;
 	const prompts: string[] = [];
 	let turns = 0;
+	let lastAssistant: string | undefined;
 
 	for (const line of jsonl.split("\n")) {
 		if (!line.trim()) continue;
@@ -86,7 +100,18 @@ export function readTranscript(
 			continue;
 		}
 		const e = entry as { type?: string; message?: { role?: string; content?: unknown } };
-		if (e?.type !== "message" || e.message?.role !== "user") continue;
+		if (e?.type !== "message") continue;
+
+		// Assistant text is only kept for the LAST one: earlier replies are the
+		// bulk of a transcript and add nothing a name needs, but the final reply
+		// says what the session arrived at.
+		if (e.message?.role === "assistant") {
+			const said = messageText(e.message.content);
+			if (said) lastAssistant = said;
+			continue;
+		}
+		if (e.message?.role !== "user") continue;
+
 		turns += 1;
 		const text = messageText(e.message.content);
 		if (!text) continue;
@@ -112,10 +137,21 @@ export function readTranscript(
 		kept.unshift(recent[i]);
 	}
 
-	return { opener, recent: kept, turns };
+	return {
+		opener,
+		recent: kept,
+		// Clipped shorter than a prompt: one line of context, not a transcript.
+		lastAssistant: lastAssistant ? clip(stripPromptDecoration(lastAssistant), MAX_ASSISTANT_CHARS) : undefined,
+		turns,
+	};
 }
 
-/** The instruction. Deliberately explicit about shape, because the output is used verbatim. */
+/**
+ * The instruction. Deliberately explicit about shape, because the output is used
+ * verbatim, AND about precedence, because otherwise the opener wins by sheer
+ * length: a session that opened on a dense ticket and drifted into an unrelated
+ * discussion was being named after the ticket forever.
+ */
 export function buildTitlePrompt(sample: TranscriptSample): string {
 	const parts = [
 		"Name this work session the way a person would write a label for it in a list.",
@@ -126,13 +162,38 @@ export function buildTitlePrompt(sample: TranscriptSample): string {
 		"- No quotes, no markdown, no trailing punctuation, no period.",
 		"- Do not start with words like Session, Chat, Discussion, or Question.",
 		"- Never explain, apologise, or offer further help. Output only the name.",
-		"",
-		`The session opened with: ${sample.opener}`,
 	];
+
+	// Only explain the precedence when both parts actually exist.
 	if (sample.recent.length) {
-		parts.push("", "Later prompts, oldest first:");
-		for (const p of sample.recent) parts.push(`- ${p}`);
+		parts.push(
+			"",
+			"How to read what follows:",
+			"- The opening prompt is only BACKGROUND. It says how the session started,",
+			"  which is often not what the session is about now.",
+			"- The later prompts are the CURRENT work. When they disagree with the",
+			"  opening prompt, the later ones are what the session is about. Name THAT.",
+		);
 	}
+
+	if (sample.recent.length) {
+		parts.push("", `Opening prompt (background): ${sample.opener}`);
+		parts.push("", "Later prompts, oldest first (current work):");
+		for (const p of sample.recent) parts.push(`- ${p}`);
+	} else {
+		// No later prompts: the opener is all there is, so do not tell the model to
+		// prefer something that does not exist.
+		parts.push("", `The session's only prompt: ${sample.opener}`);
+	}
+
+	if (sample.lastAssistant) {
+		parts.push(
+			"",
+			"The assistant's most recent reply (what the session arrived at):",
+			sample.lastAssistant,
+		);
+	}
+
 	parts.push("", "Reply with the name only.");
 	return parts.join("\n");
 }
