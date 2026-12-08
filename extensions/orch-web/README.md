@@ -222,7 +222,7 @@ Every row's `⋯` opens the same set the inbox list has on its keys:
 | Action | Notes |
 |---|---|
 | Open | |
-| Rename | A running agent applies it on its next turn |
+| Rename | A running agent applies it on its next turn. **Suggest a name** is in the same sheet |
 | Change model | `enabledModels` from `settings.json`, then a thinking level |
 | Clone | A working agent is cut *before* its active prompt |
 | Move to group | includes "New group…" |
@@ -236,6 +236,14 @@ Desktop-only: **takeover**, **peek**, and **moving a session's directory**.
 Takeover hands a live session to a terminal window, which a phone has no
 equivalent of; the other two are file-relocation actions that want a
 filesystem picker.
+
+**Suggest a name** in the rename sheet (`POST /api/rename/suggest`) is one cheap
+model call over the session's own transcript, the same implementation the
+terminal's `ctrl+s`-inside-the-box uses, driven by
+`~/.pi/agent/session-title.json`. It only fills the box: nothing is written until
+you save, and a failed suggestion leaves the existing name alone. The daemon
+reads the model and thinking level from that config and falls back to the model
+recorded in the session file, since it has no live session to inherit from.
 
 ## Questions
 
@@ -405,6 +413,21 @@ paired phone: rewrite or delete `~/.pi/agent/orch-web-token`, restart the daemon
 
 **Empty "working" box.** Fixed — a run owned by another process is now read from
 its event file. If you see it, the daemon is running old code: restart it.
+
+**"Suggest a name" says `model <provider>/<id> not found`.** The daemon builds
+its own model runtime, which only knows pi's built-in providers; a provider that
+comes from an extension has to be registered into it. The daemon loads every
+`*-provider.ts` in `~/.pi/agent/extensions/`, so check the log for a load
+failure:
+
+```sh
+grep -a 'provider-extension-failed' ~/.pi/agent/orch-web.log | tail -1
+```
+
+No line means it loaded but the model id is wrong; a line names the file and the
+error. Also confirm the session-title config names a reachable model — a config
+with `"model": ""` falls back to the model recorded in that session's file, so a
+session that never set one has nothing to inherit.
 
 **Terminal says "off" or "node-pty is not installed".** `--term` was never run,
 or the daemon has not restarted since. Check with:

@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { registryCompleter } from "./session-title-model.ts";
+import { registryCompleter, sourceCompleter } from "./session-title-model.ts";
 
 /** A registry stub that records the call and returns a canned assistant message. */
 function fakeCtx(reply: {
@@ -177,5 +177,47 @@ test("with no level configured the plain complete path is used", async () => {
 	assert.deepEqual(
 		calls.map((c) => c.method),
 		["find", "complete"],
+	);
+});
+
+// orch-web's daemon has a ModelRuntime, not a ModelRegistry, and the two expose
+// DIFFERENT lookup names: `getModel` vs `find`. Passing a runtime where a
+// registry is expected fails at the call, not the import -- this was a live 500
+// from the daemon's suggest endpoint, invisible to a fake that only had `find`.
+test("a source with getModel and no find is accepted (the daemon's runtime)", async () => {
+	const calls: string[] = [];
+	const source = {
+		getModel(provider: string, id: string) {
+			calls.push(`getModel:${provider}/${id}`);
+			return { provider, id };
+		},
+		async complete() {
+			calls.push("complete");
+			return { role: "assistant", content: [{ type: "text", text: "daemon name" }], stopReason: "stop" };
+		},
+		streamSimple() {
+			throw new Error("not used");
+		},
+	};
+	const out = await sourceCompleter(source as never)(ARGS);
+	assert.equal(out, "daemon name");
+	assert.deepEqual(calls, [
+		"getModel:example-provider/nano-1",
+		"complete",
+	]);
+});
+
+test("a source with neither lookup name says so instead of crashing obscurely", async () => {
+	const source = {
+		async complete() {
+			return { content: [] };
+		},
+		streamSimple() {
+			throw new Error("not used");
+		},
+	};
+	await assert.rejects(
+		() => sourceCompleter(source as never)(ARGS),
+		/neither find\(\) nor getModel\(\)/,
 	);
 });

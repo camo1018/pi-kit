@@ -34,6 +34,34 @@ export function loadConfig(): SessionTitleConfig {
 }
 
 /**
+ * The two things a completer needs from whichever process is asking: a model
+ * lookup and a way to make one request. The extension context satisfies this
+ * directly; orch-web's daemon has a `ModelRuntime` and no extension context, so
+ * it supplies the same members from that.
+ *
+ * The lookup is deliberately two names: `ModelRegistry` (what an extension gets)
+ * exposes `find(provider, id)`, while `ModelRuntime` (what the daemon builds)
+ * exposes `getModel(provider, id)`. They are different classes with different
+ * surfaces -- passing a runtime where a registry is expected fails at the call,
+ * not at the import, so accept whichever one the caller actually has.
+ */
+export interface ModelSource {
+	find?(provider: string, id: string): unknown | undefined;
+	getModel?(provider: string, id: string): unknown | undefined;
+	complete(model: any, context: any, options: any): Promise<any>;
+	streamSimple(model: any, context: any, options: any): {
+		result(): Promise<any>;
+	};
+}
+
+/** `find` on a registry, `getModel` on a runtime; undefined when neither exists. */
+function lookup(source: ModelSource, provider: string, id: string) {
+	if (source.find) return source.find(provider, id);
+	if (source.getModel) return source.getModel(provider, id);
+	throw new Error("model source has neither find() nor getModel()");
+}
+
+/**
  * A model call bound to one `ctx`, through the registry's request-time auth.
  *
  * Uses `complete`, not `completeSimple`: ModelRegistry exposes `complete`,
@@ -53,16 +81,21 @@ export function loadConfig(): SessionTitleConfig {
  * path that clamps and maps the level per model.
  */
 export function registryCompleter(ctx: ExtensionContext): Completer {
+	return sourceCompleter(ctx.modelRegistry as unknown as ModelSource);
+}
+
+/** The same call against any `ModelSource` — see `registryCompleter`. */
+export function sourceCompleter(source: ModelSource): Completer {
 	return async ({ provider, id, prompt, maxTokens, thinking, signal }) => {
-		const model = ctx.modelRegistry.find(provider, id);
+		const model = lookup(source, provider, id);
 		if (!model) throw new Error(`model ${provider}/${id} not found`);
 		const context = { messages: [{ role: "user" as const, content: prompt }] };
 		const options = { maxTokens, temperature: 0, signal, maxRetries: 0 };
 		const res = thinking
-			? await ctx.modelRegistry
+			? await source
 					.streamSimple(model, context, { ...options, reasoning: thinking })
 					.result()
-			: await ctx.modelRegistry.complete(model, context, options);
+			: await source.complete(model, context, options);
 		if (res.stopReason === "error") throw new Error(res.errorMessage || "model error");
 		if (res.stopReason === "aborted") throw new Error("aborted");
 		// "length" means the budget ran out mid-answer. With a reasoning model that
@@ -98,6 +131,25 @@ export async function suggestForFile(
 	file: string,
 	cfg: SessionTitleConfig = loadConfig(),
 ): Promise<SuggestOutcome> {
+	// Inherit the session's own model when the config names none.
+	const own = ctx.model;
+	const fallbackRef = own ? `${own.provider}/${own.id}` : undefined;
+	return suggestForFileWith(registryCompleter(ctx), file, cfg, fallbackRef);
+}
+
+/**
+ * The same, for a caller with no extension context (orch-web's daemon).
+ *
+ * `fallbackRef` is explicit because there is no `ctx.model` to inherit from: the
+ * caller reads the model off the session file instead, which is the same thing
+ * the TUI's ctx would have been carrying for that session.
+ */
+export async function suggestForFileWith(
+	complete: Completer,
+	file: string,
+	cfg: SessionTitleConfig = loadConfig(),
+	fallbackRef?: string,
+): Promise<SuggestOutcome> {
 	let jsonl: string;
 	try {
 		jsonl = readCapped(file);
@@ -109,10 +161,7 @@ export async function suggestForFile(
 		};
 	}
 	const sample = readTranscript(jsonl);
-	// Inherit the session's own model when the config names none.
-	const own = ctx.model;
-	const fallbackRef = own ? `${own.provider}/${own.id}` : undefined;
-	return suggestTitle(sample, cfg, registryCompleter(ctx), fallbackRef);
+	return suggestTitle(sample, cfg, complete, fallbackRef);
 }
 
 /** Whole file under the cap, else the first and last slice (opener + recent). */

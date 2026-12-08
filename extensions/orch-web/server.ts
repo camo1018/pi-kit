@@ -21,6 +21,7 @@
  *   POST /api/queue/now         { id, index }
  *   POST /api/model             { id, model }     provider/model[:thinking]
  *   POST /api/rename            { id, name }
+ *   POST /api/rename/suggest    { id }  -> { title } from one cheap model call
  *   POST /api/clone             { id }            cut before a run's active prompt
  *   POST /api/group/move        { id, groupId? }  groupId omitted = Ungrouped
  *   POST /api/group/edit        { action, id?, name? }  create / rename / remove / default
@@ -86,6 +87,11 @@ import {
 import { InboxGroups } from "../inbox/groups.ts";
 import { beforeRun } from "../../lib/session-branch.ts";
 import { writeClone } from "../../lib/session-clone.ts";
+import {
+	loadConfig as loadTitleConfig,
+	suggestForFileWith,
+	sourceCompleter,
+} from "../../lib/session-title-model.ts";
 import {
 	answerByKey,
 	discussionByKey,
@@ -611,12 +617,65 @@ let levelCache: { at: number; map: Map<string, string[]> } | undefined;
 /** Built once at startup; `undefined` until then, and if creation failed. */
 let modelRuntime: ModelRuntime | undefined;
 
+/**
+ * Provider extensions in the agent dir, discovered by filename convention.
+ *
+ * `ModelRuntime.create()` only knows pi's BUILT-IN providers. Anything a
+ * provider extension adds is absent unless it is registered into this runtime
+ * too, and the symptom is not an error at startup: it is
+ * `model <provider>/<id> not found` the first time something asks for a model.
+ * Load them here so the daemon sees the same catalogue the terminal does.
+ *
+ * Discovery is by suffix rather than a fixed list: the daemon must not know the
+ * name of any particular provider, and a list would silently miss a new one.
+ */
+const PROVIDER_SUFFIX = "-provider.ts";
+
+function providerExtensionFiles(): string[] {
+	const dir = path.join(AGENT_DIR, "extensions");
+	try {
+		return fs
+			.readdirSync(dir)
+			.filter((n) => n.endsWith(PROVIDER_SUFFIX))
+			.sort()
+			.map((n) => path.join(dir, n));
+	} catch {
+		return [];
+	}
+}
+
+async function registerProviderExtensions(rt: ModelRuntime) {
+	for (const file of providerExtensionFiles()) {
+		try {
+			const mod = await import(file);
+			// The extension API surface these files use is `registerProvider` and
+			// `unregisterProvider`; the rest of pi's ExtensionAPI is unused by them.
+			await mod.default?.({
+				registerProvider: (n: string, c: any) => rt.registerProvider(n, c),
+				unregisterProvider: (n: string) => {
+					try {
+						rt.unregisterProvider(n);
+					} catch {}
+				},
+			});
+		} catch (e) {
+			// A provider extension that fails to load must not take the daemon down;
+			// the catalogue is just narrower than the terminal's.
+			say("provider-extension-failed", {
+				file: path.basename(file),
+				error: e instanceof Error ? e.message : String(e),
+			});
+		}
+	}
+}
+
 export async function loadModelRuntime() {
 	try {
 		modelRuntime = await ModelRuntime.create({
 			allowModelNetwork: false,
 			refreshOnCreate: false,
 		});
+		await registerProviderExtensions(modelRuntime);
 	} catch {
 		modelRuntime = undefined;
 	}
@@ -2274,6 +2333,10 @@ async function handle(
 			if (!next) throw new Error("a name is required");
 			return sendJson(res, 200, doRename(id, next));
 		}
+		if (route === "/api/rename/suggest") {
+			const id = (body as any).id as string;
+			return sendJson(res, 200, await suggestName(id));
+		}
 		if (route === "/api/clone") {
 			const id = (body as any).id as string;
 			return sendJson(res, 200, doClone(id));
@@ -2519,6 +2582,33 @@ function doRename(id: string, name: string) {
 
 function isAgentRunning(a: BgAgent) {
 	return a.state === "working" || a.state === "queued";
+}
+
+/**
+ * Suggest a name for a session: one cheap model call, no retry.
+ *
+ * Deliberately does NOT rename. The name is a suggestion the caller shows in the
+ * sheet, exactly like `ctrl+s` inside the terminal's rename box -- a suggestion
+ * nobody saw, written straight into the transcript, is worse than none.
+ *
+ * `fallbackRef` comes off the session file because a daemon has no live session
+ * to inherit from; a session that never set a model simply has no fallback, and
+ * the config is then required to name one.
+ */
+async function suggestName(id: string) {
+	const file = sessionFileOf(id);
+	if (!file) throw new Error("that session isn't saved yet — try again in a moment");
+	if (!modelRuntime && !(await loadModelRuntime())) {
+		throw new Error("could not load the model catalog — try again in a moment");
+	}
+	const out = await suggestForFileWith(
+		sourceCompleter(modelRuntime as any),
+		file,
+		loadTitleConfig(),
+		sessionModel(file),
+	);
+	if (!out.ok) throw new Error(out.reason);
+	return { ok: true, title: out.title, ms: out.ms, current: readName(file) };
 }
 
 /**

@@ -1791,8 +1791,6 @@
       });
       input.focus();
       input.select();
-      const save = el("button", "primary", "Save");
-      save.style.width = "100%";
       const submit = async () => {
         const name = input.value.trim();
         if (!name) return toast("A name is required");
@@ -1806,6 +1804,34 @@
           toast(e.message, 6000);
         }
       };
+      // Suggests, never saves: the name lands in the box so it can be edited or
+      // discarded, the same contract as the TUI's ctrl+s inside the rename box.
+      const suggest = el("button", "ghost", "Suggest a name");
+      suggest.style.width = "100%";
+      suggest.onclick = async () => {
+        suggest.disabled = true;
+        const was = suggest.textContent;
+        suggest.textContent = "✦ suggesting…";
+        try {
+          const r = await api("/api/rename/suggest", { id: row.id });
+          if (r.title) {
+            input.value = r.title;
+            input.focus();
+            input.select();
+          } else {
+            toast("No suggestion", 4000);
+          }
+        } catch (e) {
+          // The old name is never touched on failure, so the box still holds it.
+          toast(`Could not suggest a name: ${e.message}`, 6000);
+        } finally {
+          suggest.disabled = false;
+          suggest.textContent = was;
+        }
+      };
+      p.append(suggest);
+      const save = el("button", "primary", "Save");
+      save.style.width = "100%";
       save.onclick = submit;
       input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } };
       p.append(save);
