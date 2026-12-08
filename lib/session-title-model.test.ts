@@ -82,12 +82,12 @@ test("the completer joins text blocks and trims", async () => {
 	const { ctx } = fakeCtx({
 		content: [
 			{ type: "thinking", thinking: "ignore me" },
-			{ type: "text", text: "  ARS allowlist  " },
+			{ type: "text", text: "  Allowlist  " },
 			{ type: "text", text: "gap " },
 		],
 	});
 	const out = await registryCompleter(ctx)(ARGS);
-	assert.equal(out, "ARS allowlist gap");
+	assert.equal(out, "Allowlist gap");
 });
 
 test("an unknown model is a loud error, not a silent undefined", async () => {

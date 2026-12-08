@@ -31,20 +31,20 @@ const SESSION_LINE = `${JSON.stringify({ type: "session", id: "abc" })}\n`;
 // ───────────────────────────── cleanTitle ─────────────────────────────
 
 test("cleanTitle keeps a plain name untouched", () => {
-	assert.equal(cleanTitle("ARS allowlist prereq for CONS-2560"), "ARS allowlist prereq for CONS-2560");
+	assert.equal(cleanTitle("Example allowlist prereq for TICKET-42"), "Example allowlist prereq for TICKET-42");
 });
 
 test("cleanTitle strips quotes, markdown, fences and a Title: label", () => {
-	assert.equal(cleanTitle('"ARS allowlist gap"'), "ARS allowlist gap");
-	assert.equal(cleanTitle("**ARS allowlist gap**"), "ARS allowlist gap");
-	assert.equal(cleanTitle("```\nARS allowlist gap\n```"), "ARS allowlist gap");
-	assert.equal(cleanTitle("Title: ARS allowlist gap"), "ARS allowlist gap");
-	assert.equal(cleanTitle("- ARS allowlist gap"), "ARS allowlist gap");
-	assert.equal(cleanTitle("ARS allowlist gap."), "ARS allowlist gap");
+	assert.equal(cleanTitle('"Example allowlist gap"'), "Example allowlist gap");
+	assert.equal(cleanTitle("**Example allowlist gap**"), "Example allowlist gap");
+	assert.equal(cleanTitle("```\nExample allowlist gap\n```"), "Example allowlist gap");
+	assert.equal(cleanTitle("Title: Example allowlist gap"), "Example allowlist gap");
+	assert.equal(cleanTitle("- Example allowlist gap"), "Example allowlist gap");
+	assert.equal(cleanTitle("Example allowlist gap."), "Example allowlist gap");
 });
 
 test("cleanTitle salvages a name after a chatty opener", () => {
-	assert.equal(cleanTitle("Sure, here's a name: ARS allowlist gap"), "ARS allowlist gap");
+	assert.equal(cleanTitle("Sure, here's a name: Example allowlist gap"), "Example allowlist gap");
 	assert.equal(cleanTitle("Sure! Trino query tuning"), "Trino query tuning");
 });
 
@@ -62,8 +62,8 @@ test("cleanTitle rejects empty and whitespace-only output", () => {
 });
 
 test("cleanTitle keeps one line only", () => {
-	const out = cleanTitle("ARS allowlist gap\n\nLet me know if you want more detail.");
-	assert.equal(out, "ARS allowlist gap");
+	const out = cleanTitle("Example allowlist gap\n\nLet me know if you want more detail.");
+	assert.equal(out, "Example allowlist gap");
 });
 
 test("cleanTitle rejects a long prose reply instead of truncating it into nonsense", () => {
@@ -76,7 +76,7 @@ test("cleanTitle rejects a long prose reply instead of truncating it into nonsen
 test("cleanTitle caps an over-long single clause at a word boundary", () => {
 	const out = cleanTitle("a".repeat(200));
 	assert.ok(out === undefined || out.length <= 60);
-	const many = cleanTitle("ARS allowlist prerequisite verification work for the CONS ticket");
+	const many = cleanTitle("Example allowlist prerequisite verification work for the ticket");
 	assert.ok(many && many.length <= 60, `got ${many}`);
 	assert.ok(!many!.endsWith("…"), "a stored name must not carry an ellipsis");
 });
@@ -210,10 +210,10 @@ test("suggestTitle returns the cleaned name on success", async () => {
 	let calls = 0;
 	const out = await suggestTitle(SAMPLE, CFG, async () => {
 		calls += 1;
-		return '"ARS allowlist gap"';
+		return '"Example allowlist gap"';
 	});
 	assert.equal(out.ok, true);
-	assert.equal(out.ok && out.title, "ARS allowlist gap");
+	assert.equal(out.ok && out.title, "Example allowlist gap");
 	assert.equal(calls, 1, "exactly one model call");
 });
 

@@ -67,7 +67,7 @@ export function registryCompleter(ctx: ExtensionContext): Completer {
 			.filter((c): c is { type: "text"; text: string } => c.type === "text")
 			.map((c) => c.text)
 			// Join on a space, not "": providers split one answer across blocks at
-			// arbitrary points, so "ARS allowlist" + "gap" is one name, not a newline.
+			// arbitrary points, so "Allowlist" + "gap" is one name, not a newline.
 			.join(" ")
 			.replace(/\s+/g, " ")
 			.trim();

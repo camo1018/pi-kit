@@ -61,9 +61,9 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 
 test("typing a name and pressing enter returns it", () => {
 	const { c, results } = mount();
-	for (const ch of "ARS gap") c.handleInput(ch);
+	for (const ch of "test gap") c.handleInput(ch);
 	c.handleInput("\r");
-	assert.deepEqual(results, ["ARS gap"]);
+	assert.deepEqual(results, ["test gap"]);
 });
 
 test("an empty submit is refused, not treated as auto-title", () => {
