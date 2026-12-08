@@ -23,7 +23,9 @@ process.env.JIRA_AUTOPILOT_STATE = jira;
 process.env.PR_AUTOPILOT_STATE = pr;
 
 const { questionChoices } = await import("./server.ts");
-const { answerByKey } = await import("../../lib/questions.ts");
+const { answerByKey, discussionByKey, discussionSeed } = await import(
+	"../../lib/questions.ts",
+);
 
 function writeQ(dir: string, name: string, q: Record<string, unknown>) {
 	const qdir = path.join(dir, "questions");
@@ -131,4 +133,55 @@ test("a corrupt record is skipped rather than breaking the list", () => {
 		questionChoices().questions.some((q) => q.key === "broken"),
 		false,
 	);
+});
+
+// ── discussing a question in a session (`POST /api/questions/discuss`) ──────
+//
+// The phone's equivalent of `s` in the TUI's list. The daemon only resolves the
+// question and hands `spawnAgent` a prompt, so what is worth pinning here is the
+// precondition (never start a session for something nobody is waiting on) and
+// that the seed is the same one the TUI sends.
+
+test("a discuss lookup resolves the question the phone asked about", () => {
+	writeQ(jira, "PROJ-9.json", { ...base, key: "PROJ-9", title: "discuss me" });
+	const found = discussionByKey("jira", "PROJ-9");
+	assert.ok(found, "an open question must be discussable");
+	assert.equal(found.question.key, "PROJ-9");
+	// The whole seed, not just the prompt string: the child records the decision
+	// itself with `answer_question`, so it has to be told the exact source+key.
+	assert.match(found.seed, /answer_question/);
+	assert.match(found.seed, /source "jira"/);
+	assert.match(found.seed, /key "PROJ-9"/);
+});
+
+test("the seed the phone starts is byte-identical to the TUI's", () => {
+	const found = discussionByKey("jira", "PROJ-9");
+	assert.ok(found);
+	assert.equal(found.seed, discussionSeed(found.question));
+});
+
+test("an already-answered question starts no session", () => {
+	const qdir = path.join(jira, "questions");
+	fs.writeFileSync(
+		path.join(qdir, "answered.json"),
+		JSON.stringify({
+			...base,
+			key: "answered",
+			state: "answered",
+			answer: "A",
+			answeredAt: Date.now(),
+		}),
+	);
+	assert.equal(
+		discussionByKey("jira", "answered"),
+		undefined,
+		"there is nothing left to discuss",
+	);
+});
+
+test("a discuss lookup is scoped to its producer, like answering is", () => {
+	// PROJ-9 exists under jira only in this tree; claiming it is `pr` must not
+	// start a session about a different job's question.
+	assert.equal(discussionByKey("pr", "PROJ-9"), undefined);
+	assert.equal(discussionByKey("jira", "no-such-key"), undefined);
 });

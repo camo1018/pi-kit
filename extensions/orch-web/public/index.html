@@ -166,6 +166,11 @@
   .q .qother { margin-top: 7px; width: 100%; font: inherit; text-align: center;
     color: var(--accent); background: transparent; border: 1px dashed #23314a;
     border-radius: 10px; padding: 9px 11px; font-size: 14px; }
+  /* Talk-it-through sits above the answer buttons: it is the "I am not ready to
+     pick" path, so it must not read as one more option in the list. */
+  .q .qdiscuss { margin-bottom: 8px; width: 100%; font: inherit; text-align: center;
+    color: var(--you); background: transparent; border: 1px solid #2b3a2b;
+    border-radius: 10px; padding: 9px 11px; font-size: 14px; }
   .q .qanswer { color: var(--you); font-size: 14px; }
 
   /* ── detail ── */
@@ -775,6 +780,13 @@
       card.append(el("div", "qanswer", `✓ ${q.answer || "answered"}`));
       return card;
     }
+    // The phone's `s`: argue the question in a session of its own instead of
+    // picking from the list. Same seed and same background agent the TUI
+    // starts (`POST /api/questions/discuss`), so the session can close the
+    // question itself with `answer_question`.
+    const talk = el("button", "qdiscuss", "Talk it through in a session…");
+    talk.onclick = () => discussQuestion(q, talk);
+    card.append(talk);
     const opts = el("div", "qopts");
     for (const o of q.options || []) {
       const b = el("button", "qopt");
@@ -794,6 +806,45 @@
     other.onclick = () => promptAnswer(q);
     card.append(other);
     return card;
+  }
+
+  /**
+   * Start a discussion session about a question and open it.
+   *
+   * The daemon spawns the same background agent the TUI's `s` does, so this
+   * returns an id like `/api/new` does and we simply open it. The questions
+   * overlay is torn down first and *directly* (not via history.back()): its
+   * entry sits above #detail, and popping it would race the session we are
+   * about to push.
+   */
+  async function discussQuestion(q, btn) {
+    if (!q.source) {
+      return toast("that question has no source; discuss it in the TUI");
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Starting…";
+    }
+    try {
+      const r = await api("/api/questions/discuss", {
+        source: q.source,
+        key: q.key,
+      });
+      closeQuestions();
+      // Drop the questions entry before the session pushes its own, so one back
+      // gesture from the new session lands on the list rather than on a
+      // questions overlay that is already hidden. Exact mirror of what
+      // openQuestions() does to the session entry it replaces.
+      if (history.state?.orch === "questions") history.replaceState({}, "", "#");
+      await refresh();
+      if (r?.id) open(r.id);
+    } catch (e) {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Talk it through in a session…";
+      }
+      toast(e.message, 5000);
+    }
   }
 
   async function answerQuestion(q, answer) {

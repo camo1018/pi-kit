@@ -34,6 +34,7 @@ import { registerInboxHeaderProvider } from "../inbox/index.ts";
 import { spawnAgent } from "../../lib/inbox-agents.ts";
 import {
 	answerByKey,
+	discussionSeed,
 	ensureDir,
 	openCount,
 	readQuestions,
@@ -49,6 +50,8 @@ import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 // README describe the extension as the owner of that behaviour.
 export {
 	answerByKey,
+	discussionByKey,
+	discussionSeed,
 	ensureDir,
 	openCount,
 	questionSources,
@@ -64,52 +67,6 @@ export type {
 	QuestionState,
 	QuestionSource,
 } from "../../lib/questions.ts";
-
-/**
- * The opening message of a discussion session: the whole question, unclipped,
- * plus the one tool call that closes the loop. The agent starts already read in,
- * so the user's first message is an argument rather than a re-explanation.
- */
-export function discussionSeed(q: Question): string {
-	const w = 76;
-	const out: string[] = [];
-	out.push(`Discuss this question with me before I answer it.`);
-	out.push("");
-	out.push(`Key: ${q.key}${q.source ? ` (source: ${q.source})` : ""}`);
-	if (q.title) out.push(`Title: ${q.title}`);
-	out.push("");
-	for (const ln of wrapBlock(q.decision, w)) out.push(ln);
-	if (q.why) {
-		out.push("");
-		out.push("Why it matters:");
-		for (const ln of wrapBlock(q.why, w)) out.push(ln);
-	}
-	if (q.context) {
-		out.push("");
-		out.push("Description:");
-		for (const ln of wrapBlock(q.context, w)) out.push(ln);
-	}
-	if (q.options.length) {
-		out.push("");
-		out.push("Options:");
-		for (const o of q.options) {
-			out.push(`  ${o.id}: ${o.text}`);
-			if (o.tradeoff) for (const ln of wrapBlock(o.tradeoff, w - 4)) out.push(`      ${ln}`);
-		}
-	}
-	if (q.recommendation) {
-		out.push("");
-		out.push("Unattended recommendation:");
-		for (const ln of wrapBlock(q.recommendation, w)) out.push(ln);
-	}
-	out.push("");
-	out.push(
-		`When we settle it, record my decision with the answer_question tool ` +
-			`(source "${q.source ?? "jira"}", key "${q.key}") so the job that asked ` +
-			`gets it, instead of me re-entering it in the list.`,
-	);
-	return out.join("\n");
-}
 
 function updateStatus(ctx: ExtensionContext): void {
 	const n = openCount();

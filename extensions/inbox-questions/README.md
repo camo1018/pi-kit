@@ -48,6 +48,11 @@ A background agent rather than a foreground session is deliberate: in
 orchestrator mode `ctx.newSession` lands on a blank home session and the inbox
 reopens over it, which would lose the thing you just opened.
 
+The seed itself is built by `discussionSeed()` in `lib/questions.ts`, not here,
+because the phone starts the same session (`POST /api/questions/discuss` in
+orch-web) and both must tell the agent the same thing. This file owns the key
+binding; the text belongs to the shared store.
+
 ### The full view (`v`)
 
 The list clips the decision line to one row, because its job is picking a

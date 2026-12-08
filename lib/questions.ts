@@ -224,6 +224,56 @@ function recordAnswerInMarkdown(
 }
 
 /**
+ * The opening message of a discussion session: the whole question, unclipped,
+ * plus the one tool call that closes the loop. The agent starts already read in,
+ * so the user's first message is an argument rather than a re-explanation.
+ *
+ * Lives here rather than in the extension because BOTH front ends start that
+ * session: `s` in the TUI's list, and the questions screen on the phone. A seed
+ * that drifted between them would quietly change what the agent is told.
+ */
+export function discussionSeed(q: Question, width = 76): string {
+	const w = width;
+	const out: string[] = [];
+	out.push(`Discuss this question with me before I answer it.`);
+	out.push("");
+	out.push(`Key: ${q.key}${q.source ? ` (source: ${q.source})` : ""}`);
+	if (q.title) out.push(`Title: ${q.title}`);
+	out.push("");
+	for (const ln of wrapBlock(q.decision, w)) out.push(ln);
+	if (q.why) {
+		out.push("");
+		out.push("Why it matters:");
+		for (const ln of wrapBlock(q.why, w)) out.push(ln);
+	}
+	if (q.context) {
+		out.push("");
+		out.push("Description:");
+		for (const ln of wrapBlock(q.context, w)) out.push(ln);
+	}
+	if (q.options.length) {
+		out.push("");
+		out.push("Options:");
+		for (const o of q.options) {
+			out.push(`  ${o.id}: ${o.text}`);
+			if (o.tradeoff) for (const ln of wrapBlock(o.tradeoff, w - 4)) out.push(`      ${ln}`);
+		}
+	}
+	if (q.recommendation) {
+		out.push("");
+		out.push("Unattended recommendation:");
+		for (const ln of wrapBlock(q.recommendation, w)) out.push(ln);
+	}
+	out.push("");
+	out.push(
+		`When we settle it, record my decision with the answer_question tool ` +
+			`(source "${q.source ?? "jira"}", key "${q.key}") so the job that asked ` +
+			`gets it, instead of me re-entering it in the list.`,
+	);
+	return out.join("\n");
+}
+
+/**
  * Wrap a multi-paragraph block for a full view: newlines survive as paragraph
  * breaks, so a description that arrived with structure still reads as prose
  * instead of collapsing into one grey slab.
@@ -271,6 +321,27 @@ export function wrap(text: string, width = 76): string[] {
  * cannot hand back the `file` path, so the record is looked up by identity.
  * Returns the answered record, or undefined when nothing open matched.
  */
+/**
+ * The question a discussion session should be started about, looked up by the
+ * wire identity a client holds (it never sees the record path).
+ *
+ * Separate from `answerByKey` because starting a session has different
+ * preconditions: an already-answered question has nothing left to discuss, and
+ * spawning a background agent is a side effect that must not happen for a key
+ * nobody is waiting on.
+ */
+export function discussionByKey(
+	source: string,
+	key: string,
+): { question: Question; seed: string } | undefined {
+	const q = readQuestions().find(
+		(x) => x.key === key && x.source === source,
+	);
+	if (!q) return undefined;
+	if (q.state !== "open") return undefined;
+	return { question: q, seed: discussionSeed(q) };
+}
+
 export function answerByKey(
 	source: string,
 	key: string,

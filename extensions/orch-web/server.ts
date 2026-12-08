@@ -27,6 +27,7 @@
  *   POST /api/meta              { id, patch }     pin / archive / unread / hide
  *   POST /api/seen              { id }
  *   POST /api/questions/answer  { source, key, answer }
+ *   POST /api/questions/discuss { source, key } -> { id }  talk it through in a session
  *
  * Terminals (opt-in, ORCH_WEB_ALLOW_TERM=1 — see terminal.ts):
  *   GET  /terminal              the terminal client page
@@ -87,6 +88,7 @@ import { beforeRun } from "../../lib/session-branch.ts";
 import { writeClone } from "../../lib/session-clone.ts";
 import {
 	answerByKey,
+	discussionByKey,
 	readQuestions,
 	type Question,
 } from "../../lib/questions.ts";
@@ -2182,6 +2184,29 @@ async function handle(
 	if (req.method === "POST") {
 		const body = await readJson(req);
 		const route = url.pathname;
+		if (route === "/api/questions/discuss") {
+			const { source, key, cwd } = body as {
+				source?: string;
+				key?: string;
+				cwd?: string;
+			};
+			if (!source || !key) throw new Error("source and key are required");
+			const found = discussionByKey(source, key);
+			if (!found) throw new Error("that question is not waiting on an answer");
+			const dir = cwd?.trim() || process.cwd();
+			if (!fs.existsSync(dir)) throw new Error(`no such directory: ${dir}`);
+			// The same background-agent path `s` takes in the TUI's list
+			// (extensions/inbox-questions/index.ts): the caller gets the id back and
+			// opens it, and the child records the decision itself with
+			// `answer_question`, so the question closes on the producer's side.
+			const agent = spawnAgent({
+				prompt: found.seed,
+				cwd: dir,
+				title: cleanTitle(`❓ ${found.question.key}: ${found.question.title}`),
+			});
+			say("question-discuss", { source, key, id: agent.id });
+			return sendJson(res, 200, { ok: true, id: agent.id });
+		}
 		if (route === "/api/questions/answer") {
 			const { source, key, answer } = body as {
 				source?: string;

@@ -261,6 +261,28 @@ Answering a question is what *kicks the next run*: the producer reads the record
 on its next tick. So the answer has to be complete, not a note to self — there
 is no human on the other end to interpret it.
 
+### Talk it through in a session
+
+Many questions are not closable from a card: they need an argument, a look at
+the diff, or a clarification the card cannot supply. **Talk it through in a
+session…** starts a background session about that one question and opens it, the
+same thing `s` does in the TUI's `/questions` list (`POST /api/questions/discuss`).
+The first message is the whole question — decision, why, context, every option
+with its trade-off, and the unattended recommendation — unclipped, plus the
+exact `source` and `key`, because the session finishes the job itself: once you
+settle it, the agent records the decision with the `answer_question` tool and the
+record flips to ✓ exactly as an answer from the card would.
+
+Both front ends build that first message from **one** function
+(`discussionSeed()` in `lib/questions.ts`). Keeping the seed in the shared store
+rather than in each front end is deliberate: a seed that drifted would quietly
+change what the agent is told, and the tool call it is instructed to make is the
+only thing that closes the loop.
+
+An already-answered question offers no such button, and the route refuses one —
+there is nothing left to discuss, and spawning a session is a side effect that
+must not happen for a question nobody is waiting on.
+
 ## Final answer
 
 The last message of a run — the one the model finished on its own without

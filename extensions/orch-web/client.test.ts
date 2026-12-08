@@ -125,6 +125,44 @@ test("the battery pill lives in the list header and hides when there is none", (
 	assert.match(html, /if \(!b \|\| b\.percent == null\) \{[\s\S]*?classList\.add\("hidden"\)/);
 });
 
+/**
+ * Discussing a question in a session: the phone's `s`.
+ *
+ * There is no DOM harness, so like the tests above this asserts the static
+ * contract the client ships -- a button on the question card, a POST to the
+ * daemon's discuss route carrying only (source, key), and the spawned session
+ * being opened. The daemon side is covered in questions.test.ts.
+ */
+test("an open question offers a talk-it-through action that starts a session", () => {
+	const card = /function renderQuestion\(q\)[\s\S]*?\n  \}/.exec(html);
+	assert.ok(card, "renderQuestion() is gone from public/index.html");
+	assert.match(card[0], /qdiscuss/, "the button is missing from the card");
+	assert.match(card[0], /discussQuestion\(q, talk\)/);
+	// The button is built AND mounted; a built-but-unappended control would
+	// still pass every string match above while never reaching the screen.
+	assert.match(card[0], /card\.append\(talk\)/);
+	// Answered questions return early: there is nothing left to discuss, and the
+	// daemon refuses one anyway.
+	const answered = card[0].indexOf('q.state === "answered"');
+	assert.ok(
+		answered >= 0 && answered < card[0].indexOf("qdiscuss"),
+		"the discuss button must sit after the answered short-circuit",
+	);
+
+	const fn = /async function discussQuestion\(q, btn\)[\s\S]*?\n  \}/.exec(html);
+	assert.ok(fn, "discussQuestion() is gone from public/index.html");
+	assert.match(fn[0], /api\("\/api\/questions\/discuss"/);
+	assert.match(fn[0], /source: q\.source/);
+	assert.match(fn[0], /key: q\.key/);
+	assert.match(fn[0], /open\(r\.id\)/, "the new session must be opened");
+	// The questions overlay has to be gone before the session overlay is pushed,
+	// or one back gesture lands on a hidden questions page.
+	assert.ok(
+		fn[0].indexOf("closeQuestions()") < fn[0].indexOf("open(r.id)"),
+		"closeQuestions() must run before open()",
+	);
+});
+
 test("the pill colours only a genuinely charging or genuinely low battery", () => {
 	assert.match(html, /#batt\.low\s*\{[^}]*var\(--err\)/);
 	assert.match(html, /#batt\.chg\s*\{[^}]*var\(--you\)/);
