@@ -166,15 +166,20 @@ test("buildTitlePrompt omits the later-prompts block when there are none", () =>
 
 // ───────────────────────────── model ref / config ─────────────────────────────
 
-test("parseModelRef splits provider and id, dropping a thinking suffix", () => {
+test("parseModelRef splits provider and id, keeping a thinking suffix", () => {
 	assert.deepEqual(parseModelRef("example-provider/nano-1"), {
 		provider: "example-provider",
 		id: "nano-1",
 	});
+	// The suffix is the same `:level` spelling workerDefaultModel uses, so it is
+	// carried rather than dropped -- discarding it silently ignored a pinned level.
 	assert.deepEqual(parseModelRef("example-provider/nano-1:low"), {
 		provider: "example-provider",
 		id: "nano-1",
+		thinking: "low",
 	});
+	// A suffix that is not a level is not a level: the id survives, the junk does not.
+	assert.deepEqual(parseModelRef("p/m:bogus"), { provider: "p", id: "m" });
 	assert.equal(parseModelRef("no-slash"), undefined);
 	assert.equal(parseModelRef("/leading"), undefined);
 	assert.equal(parseModelRef("trailing/"), undefined);
@@ -193,6 +198,15 @@ test("mergeConfig keeps defaults and ignores wrongly-typed overrides", () => {
 	assert.equal(bad.timeoutMs, DEFAULT_SESSION_TITLE_CONFIG.timeoutMs);
 	// A model ref with no slash is unusable, so it must not be accepted.
 	assert.equal(mergeConfig({ model: "nope" }).model, DEFAULT_SESSION_TITLE_CONFIG.model);
+});
+
+test("a thinking level can be pinned in its own key or as a model suffix", () => {
+	assert.equal(mergeConfig({ thinking: "low" }).thinking, "low");
+	// A level nobody recognises is ignored, not fatal: the provider default is a
+	// working fallback, so bad config must not disable renaming.
+	assert.equal(mergeConfig({ thinking: "turbo" }).thinking, "");
+	assert.equal(mergeConfig({ thinking: 3 }).thinking, "");
+	assert.equal(DEFAULT_SESSION_TITLE_CONFIG.thinking, "");
 });
 
 test("the default config is one-shot: no retries", () => {
@@ -262,7 +276,9 @@ test("suggestTitle refuses to call a model without a sample", async () => {
 });
 
 test("suggestTitle passes the built prompt and the token cap to the model", async () => {
-	let seen: { prompt: string; maxTokens: number; provider: string; id: string } | undefined;
+	let seen:
+		| { prompt: string; maxTokens: number; provider: string; id: string; thinking?: string }
+		| undefined;
 	await suggestTitle(SAMPLE, CFG, async (a) => {
 		seen = a;
 		return "ok name";
@@ -272,6 +288,34 @@ test("suggestTitle passes the built prompt and the token cap to the model", asyn
 	assert.equal(seen!.maxTokens, DEFAULT_SESSION_TITLE_CONFIG.maxTokens);
 	assert.equal(seen!.provider, "example-provider");
 	assert.equal(seen!.id, "nano-1");
+	// No level configured and none in the ref: send nothing, so the provider uses
+	// its own default rather than this feature inventing one.
+	assert.equal(seen!.thinking, undefined);
+});
+
+test("the thinking level reaches the model, from the key and from the ref", async () => {
+	const levels: (string | undefined)[] = [];
+	const grab = async (a: { thinking?: string }) => {
+		levels.push(a.thinking);
+		return "a name";
+	};
+	await suggestTitle(SAMPLE, { ...CFG, thinking: "low" }, grab);
+	await suggestTitle(SAMPLE, { ...CFG, model: "example-provider/nano-1:high" }, grab);
+	await suggestTitle(SAMPLE, { ...CFG, thinking: "low" }, grab);
+	assert.deepEqual(levels, ["low", "high", "low"]);
+});
+
+test("an explicit thinking key wins over a suffix on the model ref", async () => {
+	let seen: { thinking?: string } | undefined;
+	await suggestTitle(
+		SAMPLE,
+		{ ...CFG, thinking: "low", model: "example-provider/nano-1:max" },
+		async (a) => {
+			seen = a;
+			return "a name";
+		},
+	);
+	assert.equal(seen?.thinking, "low");
 });
 
 // ───────────────────────────── fallback ─────────────────────────────

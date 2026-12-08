@@ -48,6 +48,7 @@ code blocks. `snippet-copy` is independent and provides `/cc` plus
 |---|---|
 | `~/.pi/agent/keybindings.json` | `cmd/ctrl+enter` submits, `enter` inserts a newline |
 | `~/.pi/agent/notify.json` | notifications on (sound: `assets/sounds/bork.m4a`, a real dog's bark) |
+| `~/.pi/agent/session-title.json` | auto-title settings; both model and thinking level default to inherit (see below) |
 | `~/.pi/agent/sounds/bork.m4a` | the sound file itself |
 
 If you don't want the keybinding change, delete `tui.input.newLine` from your
@@ -155,6 +156,41 @@ a reason to use either skill; both are opt-in on an explicit request.
 
 - `config/keybindings.json`: `cmd/ctrl+enter` submits, `enter` adds a newline.
 - `config/notify.json`: notification defaults, using `assets/sounds/bork.m4a` (a real dog's bark).
+- `config/session-title.json`: auto-title (`ctrl+shift+r`, `ctrl+r` on an inbox row, `/rename`).
+
+### Auto-title
+
+One short model call names a session from its own transcript. The seeded config
+is deliberately all-inherit:
+
+```json
+{
+  "model": "",
+  "thinking": "",
+  "timeoutMs": 20000,
+  "maxTokens": 2000
+}
+```
+
+| Key | Empty means | Set it to |
+|---|---|---|
+| `model` | use the model the session is already running | `provider/model`, e.g. `example-provider/nano-1` |
+| `thinking` | send no level; provider default | `low`, `medium`, `high`, `max` (and `off`/`minimal`/`xhigh` where supported) |
+| `timeoutMs` | — (default 20000) | abort the single request after this long |
+| `maxTokens` | — (default 2000) | output cap; keep it generous for reasoning models |
+
+A level can also be pinned as a model suffix — `"model": "provider/id:low"` — the
+same notation `workerDefaultModel` uses. The `thinking` key wins if both are set.
+
+Worth setting `thinking` explicitly when `model` names a reasoning model: the
+request is a direct model call, not an agent turn, so it does not inherit the
+session's level. Lower levels are cheaper and sufficient for a name; `low` is a
+sane pin. `maxTokens` must stay well above the answer size because a reasoning
+model spends the budget on its thinking block first, and several cannot disable
+it — a tiny cap gets consumed entirely and returns no text.
+
+Nothing here is retried or repeated: one request, no retry, and a failed
+suggestion leaves the existing name untouched.
 
 ## License
 

@@ -42,16 +42,27 @@ export function loadConfig(): SessionTitleConfig {
  * `complete` already resolves credentials at request time, so no separate
  * `getApiKeyAndHeaders` call is needed (and resolving it twice would be a
  * second credential lookup per suggestion).
+ *
+ * A thinking level goes through `streamSimple(...).result()` instead, because
+ * it is a provider-neutral option: `complete`'s per-API option type has no
+ * `reasoning` field (`ApiStreamOptions` narrows to `OpenAICompletionsOptions`,
+ * which only carries the provider-native `reasoningEffort`). Passing
+ * `reasoning` there would need a cast and would skip pi's level clamping, so
+ * the level would not survive a model whose `thinkingLevelMap` lacks it.
+ * `streamSimple` is the same request through the same registry auth -- just the
+ * path that clamps and maps the level per model.
  */
 export function registryCompleter(ctx: ExtensionContext): Completer {
-	return async ({ provider, id, prompt, maxTokens, signal }) => {
+	return async ({ provider, id, prompt, maxTokens, thinking, signal }) => {
 		const model = ctx.modelRegistry.find(provider, id);
 		if (!model) throw new Error(`model ${provider}/${id} not found`);
-		const res = await ctx.modelRegistry.complete(
-			model,
-			{ messages: [{ role: "user", content: prompt }] },
-			{ maxTokens, temperature: 0, signal, maxRetries: 0 },
-		);
+		const context = { messages: [{ role: "user" as const, content: prompt }] };
+		const options = { maxTokens, temperature: 0, signal, maxRetries: 0 };
+		const res = thinking
+			? await ctx.modelRegistry
+					.streamSimple(model, context, { ...options, reasoning: thinking })
+					.result()
+			: await ctx.modelRegistry.complete(model, context, options);
 		if (res.stopReason === "error") throw new Error(res.errorMessage || "model error");
 		if (res.stopReason === "aborted") throw new Error("aborted");
 		// "length" means the budget ran out mid-answer. With a reasoning model that

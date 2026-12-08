@@ -277,9 +277,31 @@ function cleanLooseTitle(text: string, max: number): string {
 
 // ───────────────────────────── config ─────────────────────────────
 
+/**
+ * Thinking levels a title request can ask for. Mirrors pi's own scale, and is
+ * redeclared here so this module stays importable without pi.
+ */
+export const TITLE_THINKING_LEVELS = [
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+] as const;
+export type TitleThinking = (typeof TITLE_THINKING_LEVELS)[number];
+
 export interface SessionTitleConfig {
 	/** `provider/model`, optionally with `:thinking` — same shape as workerDefaultModel. */
 	model: string;
+	/**
+	 * Thinking level for the title call. Empty means "send nothing", which leaves
+	 * the provider on its own default. Pinning it matters because the request
+	 * otherwise inherits nothing: `complete()` is called directly, not through the
+	 * agent loop, so the session's level never reaches this call.
+	 */
+	thinking: TitleThinking | "";
 	/** Hard cap on the single allowed request. */
 	timeoutMs: number;
 	/** Always 0: a title is never worth a retry, and a retry is a second charge. */
@@ -293,6 +315,9 @@ export const DEFAULT_SESSION_TITLE_CONFIG: SessionTitleConfig = {
 	// call time. A hard-coded default only works on the machine that models.json
 	// was written for; inheriting the session model always resolves.
 	model: "",
+	// Empty on purpose: a stock install should not pin a level for a model it did
+	// not choose. Naming a reasoner here is the case that wants a pin.
+	thinking: "",
 	timeoutMs: 20_000,
 	maxRetries: 0,
 	// Generous on purpose. Reasoning models (e.g. a flash-tier reasoner) spend
@@ -303,16 +328,36 @@ export const DEFAULT_SESSION_TITLE_CONFIG: SessionTitleConfig = {
 	maxTokens: 2000,
 };
 
-/** Parse `provider/id[:thinking]`, tolerating a leading/trailing slash or space. */
-export function parseModelRef(ref: string): { provider: string; id: string } | undefined {
+/** True when `level` is a thinking level this feature understands. */
+export function isTitleThinking(level: unknown): level is TitleThinking {
+	return (
+		typeof level === "string" &&
+		(TITLE_THINKING_LEVELS as readonly string[]).includes(level)
+	);
+}
+
+/**
+ * Parse `provider/id[:thinking]`, tolerating a leading/trailing slash or space.
+ *
+ * The suffix is returned, not discarded: it is the same spelling
+ * `workerDefaultModel` and `enabledModels` use, so a level can be pinned in the
+ * model ref or in its own `thinking` key without two different notations.
+ */
+export function parseModelRef(
+	ref: string,
+): { provider: string; id: string; thinking?: TitleThinking } | undefined {
 	const trimmed = ref.trim();
 	const slash = trimmed.indexOf("/");
 	if (slash <= 0 || slash === trimmed.length - 1) return undefined;
 	const provider = trimmed.slice(0, slash).trim();
-	// Drop a `:thinking` suffix; the request asks for no reasoning anyway.
-	const id = trimmed.slice(slash + 1).trim().split(":")[0]?.trim();
+	const rest = trimmed.slice(slash + 1).trim();
+	const colon = rest.indexOf(":");
+	const id = (colon === -1 ? rest : rest.slice(0, colon)).trim();
+	const suffix = colon === -1 ? "" : rest.slice(colon + 1).trim();
 	if (!provider || !id) return undefined;
-	return { provider, id };
+	return isTitleThinking(suffix)
+		? { provider, id, thinking: suffix }
+		: { provider, id };
 }
 
 /** Merge a user config over the defaults, ignoring values of the wrong type. */
@@ -324,6 +369,9 @@ export function mergeConfig(raw: unknown): SessionTitleConfig {
 		// An empty string is meaningful: inherit the session's model.
 		if (r.model.trim() === "" || parseModelRef(r.model)) cfg.model = r.model.trim();
 	}
+	// An unknown level is ignored rather than fatal, like every other bad value
+	// here: the fallback is the provider default, which still answers.
+	if (isTitleThinking(r.thinking)) cfg.thinking = r.thinking;
 	if (typeof r.timeoutMs === "number" && r.timeoutMs > 0) cfg.timeoutMs = r.timeoutMs;
 	if (typeof r.maxTokens === "number" && r.maxTokens > 0) cfg.maxTokens = r.maxTokens;
 	// Not configurable on purpose: see maxRetries above.
@@ -343,6 +391,8 @@ export type Completer = (args: {
 	id: string;
 	prompt: string;
 	maxTokens: number;
+	/** Resolved level, or undefined to leave the provider on its own default. */
+	thinking?: TitleThinking;
 	signal: AbortSignal;
 }) => Promise<string | undefined>;
 
@@ -378,6 +428,9 @@ export async function suggestTitle(
 	}
 	const ref = parseModelRef(wanted);
 	if (!ref) return { ok: false, reason: `bad model ref "${wanted}"`, ms: elapsed() };
+	// An explicit `thinking` key wins over a `:level` suffix on the model ref, so a
+	// level can be changed without rewriting the model string.
+	const thinking = cfg.thinking || ref.thinking || undefined;
 
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
@@ -387,6 +440,7 @@ export async function suggestTitle(
 			id: ref.id,
 			prompt: buildTitlePrompt(sample),
 			maxTokens: cfg.maxTokens,
+			thinking,
 			signal: controller.signal,
 		});
 		const title = cleanTitle(raw);

@@ -98,6 +98,7 @@ if [[ "$SEED_CONFIG" -eq 1 ]]; then
 	echo "→ seeding config"
 	cp -n "$HERE/assets/sounds/bork.m4a" "$AGENT/sounds/" 2>/dev/null || true
 	seed "$HERE/config/keybindings.json" "$AGENT/keybindings.json"
+	seed "$HERE/config/session-title.json" "$AGENT/session-title.json"
 	if [[ ! -e "$AGENT/notify.json" ]]; then
 		sed "s#~/#$HOME/#" "$HERE/config/notify.json" > "$AGENT/notify.json"; echo "  wrote $AGENT/notify.json"
 	fi

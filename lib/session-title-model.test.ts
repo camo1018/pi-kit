@@ -40,6 +40,17 @@ function fakeCtx(reply: {
 						errorMessage: reply.errorMessage,
 					};
 				},
+				streamSimple(...args: unknown[]) {
+					calls.push({ method: "streamSimple", args });
+					return {
+						result: async () => ({
+							role: "assistant",
+							content: reply.content ?? [{ type: "text", text: "A name" }],
+							stopReason: reply.stopReason ?? "stop",
+							errorMessage: reply.errorMessage,
+						}),
+					};
+				},
 			},
 		} as never,
 	};
@@ -134,4 +145,37 @@ test("a thinking-only response at a normal stop is an empty result, not a crash"
 	const { ctx } = fakeCtx({ content: [{ type: "thinking", thinking: "hmm" }], stopReason: "stop" });
 	const out = await registryCompleter(ctx)(ARGS);
 	assert.equal(out, undefined);
+});
+
+// A thinking level is a provider-neutral option, so it goes through
+// `streamSimple` (which clamps and maps the level per model) rather than
+// `complete`, whose per-API option type has no `reasoning` field.
+test("a thinking level is sent through streamSimple, not complete", async () => {
+	const { ctx, calls } = fakeCtx();
+	const out = await registryCompleter(ctx)({ ...ARGS, thinking: "low" });
+	assert.equal(out, "A name");
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		["find", "streamSimple"],
+	);
+	const [, , options] = calls.find((c) => c.method === "streamSimple")!.args as [
+		unknown,
+		unknown,
+		Record<string, unknown>,
+	];
+	assert.equal(options.reasoning, "low");
+	// The same one-shot contract as the plain path must survive.
+	assert.equal(options.maxRetries, 0, "a retry would be a second charge");
+	assert.equal(options.temperature, 0);
+	assert.equal(options.maxTokens, 40);
+	assert.equal(options.signal, ARGS.signal);
+});
+
+test("with no level configured the plain complete path is used", async () => {
+	const { ctx, calls } = fakeCtx();
+	await registryCompleter(ctx)(ARGS);
+	assert.deepEqual(
+		calls.map((c) => c.method),
+		["find", "complete"],
+	);
 });
