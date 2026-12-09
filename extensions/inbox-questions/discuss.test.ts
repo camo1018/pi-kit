@@ -122,7 +122,22 @@ test("an answer still resolves with the option id", async () => {
 	const s = await openScreen([question()]);
 	s.input("2");
 	const action = await s.result;
-	assert.deepEqual(action, { kind: "answer", key: "TICKET-42", source: "pr", answer: "B" });
+	assert.deepEqual(action, {
+		kind: "answer",
+		key: "TICKET-42",
+		source: "pr",
+		answer: "B",
+		index: 0,
+	});
+});
+
+test("answering from the full view answers the selected question", async () => {
+	const s = await openScreen([question()]);
+	s.input("v");
+	s.input("2");
+	const action = await s.result;
+	assert.equal(action?.kind, "answer");
+	assert.equal(action?.answer, "B");
 });
 
 // ── answer_question writes to the record's own directory ────────────────────

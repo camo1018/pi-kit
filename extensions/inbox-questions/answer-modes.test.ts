@@ -147,11 +147,44 @@ test("v opens the full description and esc/v/q all return to the list", () => {
 	}
 });
 
-test("detail mode swallows answer keys instead of acting on them", () => {
-	for (const k of ["a", "o", "1", "j"]) {
+test("detail mode answers the same way the list does", () => {
+	// The full view is where a long decision actually gets read, so it cannot be a
+	// dead end that forces `v` back to the summary before choosing.
+	assert.equal(feedAnswer(detail(), "a", CAN).state.mode, "text");
+	assert.equal(feedAnswer(detail(), "o", CAN).state.mode, "option");
+	assert.deepEqual(feedAnswer(detail(), "1", CAN).done, { answer: "0" });
+	// Movement and session-spawning stay list-only: the selection is behind `v`.
+	for (const k of ["j", "k", "s"]) {
 		const step = feedAnswer(detail(), k, CAN);
+		assert.equal(step.state.mode, "detail", `${k} does not leave the full view`);
+		assert.equal(step.move, undefined, `${k} must not move the list selection`);
+		assert.equal(step.discuss, undefined, `${k} must not start a session while reading`);
+	}
+});
+
+test("answering from the full view returns there when the prompt is cancelled", () => {
+	// Escaping an option pick or a text draft must land back where it was opened,
+	// not dump you out into the summary having lost your place in the description.
+	const opt = feedAnswer(detail(), "o", CAN).state;
+	assert.equal(opt.back, "detail");
+	assert.equal(feedAnswer(opt, "\u001b", CAN).state.mode, "detail");
+
+	let txt = feedAnswer(detail(), "a", CAN).state;
+	assert.equal(txt.back, "detail");
+	txt = feedAnswer(txt, "x", CAN).state;
+	const step = feedAnswer(txt, "\u001b", CAN);
+	assert.equal(step.state.mode, "detail");
+	assert.equal(step.state.draft, "", "and discards the draft it abandoned");
+
+	// A prompt opened from the list still returns to the list.
+	const fromList = feedAnswer(list(), "o", CAN).state;
+	assert.equal(feedAnswer(fromList, "q", CAN).state.mode, "list");
+});
+
+test("an answered question cannot be answered again from the full view", () => {
+	for (const k of ["a", "o", "1"]) {
+		const step = feedAnswer(detail(), k, NO);
 		assert.equal(step.state.mode, "detail");
 		assert.equal(step.done, undefined, `${k} must not answer`);
-		assert.equal(step.move, undefined, `${k} must not move the list selection`);
 	}
 });

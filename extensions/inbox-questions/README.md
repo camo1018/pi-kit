@@ -23,9 +23,9 @@ inbox now provides for addons (`registerInboxHeaderProvider`, see below).
 | Scroll the answer | `PgUp`/`PgDn`, `ctrl+u`/`ctrl+d`, mouse wheel |
 | Jump to top / end of the answer | `g` / `G` |
 | Read the full question (`v` view) | `v` (then `esc`/`v`/`q` to go back) |
-| Answer with free text | `a` |
-| Pick an option (menu) | `o` |
-| Answer with option N | `1`–`9` |
+| Answer with free text | `a` (from the list or the full view) |
+| Pick an option (menu) | `o` (from the list or the full view) |
+| Answer with option N | `1`–`9` (from the list or the full view) |
 | Talk it through in its own session | `s` |
 | Close | `esc` or `q` |
 
@@ -53,21 +53,45 @@ because the phone starts the same session (`POST /api/questions/discuss` in
 orch-web) and both must tell the agent the same thing. This file owns the key
 binding; the text belongs to the shared store.
 
+### The summary view (the default)
+
+The list is one screen: the question rows, then the selected question's
+`Decision`, `Why`, `Description`, `Options` and `My pick`. `Why` and
+`Description` are each capped at **five wrapped lines** (`⋯ N more lines · v
+for full` names the shortfall), so a long block can never push the options and
+the agent's pick off the screen. On a short terminal the allowance shrinks
+further until the whole block fits in one window — truncating prose to keep the
+decision visible is the right trade, because the prose has `v` and the options
+have nothing else.
+
 ### The full view (`v`)
 
-The list clips the decision line to one row, because its job is picking a
-question, not reading it. A long description therefore looks cut off — that is
-deliberate, and `v` is the way to read it. The full view re-wraps everything to
-the panel width and labels each part (`Why:`, `Description:`, `Options:`,
-`My pick:`), so nothing is elided. It is a reading mode: `v`, `esc` and `q` all
-return to the list rather than closing the screen, and `PgUp`/`PgDn`/`g`/`G`/
-mouse wheel page it independently of the list's own scroll position.
+The summary caps `Why` and `Description`; that is deliberate, and `v` is the way
+to read them in full. The full view re-wraps everything to the panel width and
+labels each part (`Why:`, `Description:`, `Options:`, `My pick:`), so nothing is
+elided. `v`, `esc` and `q` return to the list rather than closing the screen,
+and `PgUp`/`PgDn`/`g`/`G`/ mouse wheel page it independently of the list's own
+scroll position.
+
+It is not a dead end: `a`, `o` and `1`–`9` answer from here exactly as they do
+in the summary, because the full view is where a long decision actually gets
+read. Cancelling that prompt (`esc`) returns to the full view, not the list.
+`s` stays list-only, so reading can never spawn a session.
 
 Two places surface it:
 
 - **Inbox header**, next to `agents: …` — `❓ 1 question · q`. Press `q` there to
   jump straight to the list.
 - **Footer status** — `❓ 1 awaiting answer · /questions`.
+
+### The cursor after an answer
+
+Answering moves the row into the answered section, and the screen re-opens
+against the re-read queue. It re-opens on the **same list position**, so the row
+that slid up into the answered one's slot becomes the selection — deciding the
+fourth question leaves you on the (new) fourth question, not back at the top of
+the list. The carried position is clamped when the queue shrinks (records age
+out of the answered section after the retention window).
 
 ### The `q` key's precedence
 
@@ -150,7 +174,7 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-54 tests across eight files (plus 2 sync tests that skip unless `INBOX_SYNC`
+73 tests across nine files (plus 2 sync tests that skip unless `INBOX_SYNC`
 is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
@@ -172,6 +196,9 @@ is set to a checkout of `inbox_sync.py`):
   `source`/`key` the tool needs, `s` produces a discuss action instead of an
   answer (and does nothing on an answered row), and `answer_question` writes to
   the producer's own directory while refusing an unknown key or an empty answer.
+- `cursor.test.ts` — answering re-opens the list on the same position (not row
+  0), the carried position is clamped when the queue shrinks, and the full view
+  answers with the same keys as the summary.
 - `parse.test.ts` — parses every entry point in `package.json` with the jiti that
   ships inside the managed pi install. Node's type stripping ignores a duplicate
   type declaration that jiti rejects, so this is the only check that catches a

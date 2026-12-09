@@ -15,8 +15,10 @@
  *   2. A separate full-screen list on a shortcut (`/questions`, ctrl+shift+q),
  *      rendered with `ctx.ui.custom()`. Questions never enter the Inbox tab.
  *      Answer in place: `a` for free text, `o` to pick an option, or a number key
- *      (1-9) to answer with that option directly. An answer writes the record the
- *      jira-autopilot runner reads, so the loop closes without leaving the list.
+ *      (1-9) to answer with that option directly — from the summary or from the
+ *      `v` full view. An answer writes the record the jira-autopilot runner
+ *      reads, so the loop closes without leaving the list, and the list re-opens
+ *      on the position the answered row vacated instead of jumping to the top.
  *
  * Questions are keyed by a marker file under
  * `~/.local/state/jira-autopilot/questions/<KEY>.json`, so the producer (the
@@ -245,16 +247,24 @@ export default function (pi: ExtensionAPI) {
 	});
 }
 
-/** Full-screen, scrollable question list. Answering is done by replying, not here. */
-async function showQuestions(
+/**
+ * Full-screen, scrollable question list. Re-opens in place after each answer: the
+ * queue order changes under the cursor, so the caller threads `index` through to
+ * keep the list where the work was.
+ */
+export async function showQuestions(
 	ctx: ExtensionContext,
 	initial: Question[],
 	onDiscuss?: (q: Question) => void,
 ): Promise<void> {
 	let items = initial;
+	// Where the cursor was, carried across the re-open after an answer. The
+	// answered row moves into the answered section, so re-opening at 0 would throw
+	// the list back to the top after every single decision.
+	let cursor = 0;
 	// Re-render after an answer: the row flips to answered and the open count drops.
 	for (;;) {
-		const action = await runQuestionScreen(ctx, items);
+		const action = await runQuestionScreen(ctx, items, cursor);
 		if (!action) return;
 		const q = items.find((x) => x.key === action.key && x.source === action.source)
 			?? items.find((x) => x.key === action.key);
@@ -273,6 +283,12 @@ async function showQuestions(
 			ctx.ui.notify("No questions left.", "info");
 			return;
 		}
+		// Keep the cursor at the SAME list position. Answering moves the row into the
+		// answered section, so the row that slides up into its place becomes the
+		// selection: the view stays where you were working instead of snapping back
+		// to the top after every decision. The queue can also shrink between screens
+		// (records age out), so the index is clamped rather than trusted.
+		cursor = Math.min(action.index, items.length - 1);
 	}
 }
 
@@ -287,6 +303,12 @@ export interface AnswerState {
 	mode: "list" | "option" | "text" | "detail";
 	optCursor: number;
 	draft: string;
+	/**
+	 * Where an abandoned `option`/`text` prompt returns to. Answering is possible
+	 * from the full view too, and cancelling there must land back in the full view
+	 * rather than dumping you out into the list.
+	 */
+	back?: "list" | "detail";
 }
 
 export interface AnswerStep {
@@ -322,30 +344,50 @@ export function feedAnswer(
 	ctx: { canAnswer: boolean; optionCount: number },
 ): AnswerStep {
 	if (st.mode === "detail") {
-		// A reading mode: esc/v/q all go back to the list rather than closing the
-		// screen, so paging through a long description cannot lose the queue.
+		// esc/v/q go back to the list rather than closing the screen, so paging
+		// through a long description cannot lose the queue. Answering, though,
+		// works exactly as it does in the list: the full view is where a long
+		// decision actually gets read, so it must not be a dead end.
 		if (KEY.esc(data) || data === "v" || data === "q")
-			return { state: { ...st, mode: "list" } };
+			return { state: { ...st, mode: "list", back: undefined } };
+		if (data === "a" && ctx.canAnswer)
+			return { state: { mode: "text", optCursor: 0, draft: "", back: "detail" } };
+		if (data === "o" && ctx.canAnswer && ctx.optionCount > 0)
+			return { state: { mode: "option", optCursor: 0, draft: "", back: "detail" } };
+		if (/^[1-9]$/.test(data) && ctx.canAnswer) {
+			const i = Number(data) - 1;
+			if (i < ctx.optionCount) return { state: st, done: { answer: String(i) } };
+		}
 		return { state: st };
 	}
 
 	if (st.mode === "option") {
-		if (KEY.esc(data) || data === "q") return { state: { ...st, mode: "list" } };
+		const back = st.back ?? "list";
+		if (KEY.esc(data) || data === "q")
+			return { state: { ...st, mode: back, back: undefined } };
 		if (KEY.up(data)) return { state: { ...st, optCursor: Math.max(0, st.optCursor - 1) } };
 		if (KEY.down(data))
 			return { state: { ...st, optCursor: Math.min(ctx.optionCount - 1, st.optCursor + 1) } };
 		if (KEY.enter(data) && ctx.optionCount > 0) {
-			return { state: { ...st, mode: "list" }, done: { answer: String(st.optCursor) } };
+			return {
+				state: { ...st, mode: "list", back: undefined },
+				done: { answer: String(st.optCursor) },
+			};
 		}
 		return { state: st };
 	}
 
 	if (st.mode === "text") {
-		if (KEY.esc(data)) return { state: { mode: "list", optCursor: 0, draft: "" } };
+		const back = st.back ?? "list";
+		if (KEY.esc(data)) return { state: { mode: back, optCursor: 0, draft: "" } };
 		if (KEY.enter(data)) {
 			const text = st.draft.trim();
-			if (text) return { state: { mode: "list", optCursor: 0, draft: "" }, done: { answer: text } };
-			return { state: { mode: "list", optCursor: 0, draft: "" } };
+			if (text)
+				return {
+					state: { mode: "list", optCursor: 0, draft: "", back: undefined },
+					done: { answer: text },
+				};
+			return { state: { mode: "list", optCursor: 0, draft: "", back: undefined } };
 		}
 		if (KEY.backspace(data))
 			return { state: { ...st, draft: st.draft.slice(0, -1) } };
@@ -391,8 +433,25 @@ export function scrollWindow(total: number, height: number, scroll: number) {
 	};
 }
 
+/**
+ * Summary view: how many wrapped lines of `why` and `context` the list shows
+ * before eliding the rest. The list exists to decide, so the options and the
+ * agent's pick must always be visible; a long Why/Description would otherwise
+ * push them off the only screen he reads. `v` is the full view and is uncapped.
+ */
+export const SUMMARY_SECTION_LINES = 5;
+
+/**
+ * The first `max` lines of a wrapped block, plus how many were withheld, so the
+ * summary can say "+N more" instead of silently ending mid-sentence.
+ */
+export function capSection(lines: string[], max = SUMMARY_SECTION_LINES) {
+	const hidden = Math.max(0, lines.length - max);
+	return { lines: lines.slice(0, max), hidden };
+}
+
 type ScreenAction =
-	| { kind: "answer"; key: string; source?: string; answer: string }
+	| { kind: "answer"; key: string; source?: string; answer: string; index: number }
 	| { kind: "discuss"; key: string; source?: string }
 	| undefined;
 
@@ -401,7 +460,11 @@ type ScreenAction =
  * undefined to close. A discuss request is handled by the caller because
  * starting a session is a command-context action, not a TUI concern.
  */
-export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]): Promise<ScreenAction> {
+export async function runQuestionScreen(
+	ctx: ExtensionContext,
+	items: Question[],
+	startIndex = 0,
+): Promise<ScreenAction> {
 	// The inbox is itself a full-screen overlay in orchestrator mode, so a plain
 	// `ui.custom()` screen renders UNDERNEATH it and never becomes visible. Match
 	// the inbox's own presentation: an overlay that covers the same area.
@@ -416,7 +479,11 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 	};
 
 	return ctx.ui.custom<ScreenAction>((tui, theme, _kb, done) => {
-		let selected = 0;
+		// Where the previous screen's cursor was. Answering re-opens this screen
+		// against a re-read queue (the row just answered has moved to the answered
+		// section), and starting at 0 again would throw the cursor back to the top
+		// of the list after every single decision.
+		let selected = Math.max(0, Math.floor(startIndex));
 		// Top line of the window into the body. A long question (context + options +
 		// recommendation) is taller than the screen, and the overlay does not scroll
 		// by itself, so the view keeps its own window or the answer is cut off.
@@ -427,6 +494,9 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 		const open = items.filter((q) => q.state === "open");
 		const answered = items.filter((q) => q.state === "answered");
 		const rows = [...open, ...answered];
+		// The queue can shrink between screens (answered rows age out), so a carried
+		// cursor index is clamped rather than trusted.
+		selected = Math.min(selected, Math.max(0, rows.length - 1));
 
 		/** Visible body height: the overlay covers the screen minus our footer row. */
 		const bodyH = () => Math.max(4, (tui.terminal?.rows ?? 30) - 2);
@@ -462,29 +532,67 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 				out.push("");
 				out.push(theme.fg("accent", ` ${sel.key}`));
 				out.push(` ${theme.bold("Decision:")} ${sel.decision}`);
-				if (sel.why) for (const ln of wrap(`Why: ${sel.why}`, w - 2)) out.push(` ${ln}`);
-				// The description (`decision`) is deliberately one clipped line here: the
-				// list is for choosing a question, not reading it. `v` opens it in full.
-				for (const ln of wrapBlock(sel.context, w - 2)) out.push(` ${ln}`);
+				// Why and Description are capped per section, never dropped: the options
+				// and My pick below them are what the decision is made from, and a long
+				// block would scroll them out of the only screen he reads. The withheld
+				// count keeps the cut honest -- `v` opens the same text in full.
+				//
+				// The cap is also fitted to the window: five lines of each is the intent,
+				// but on a short terminal even that would push the options and the pick
+				// off the screen, so the allowance shrinks until the whole block fits in
+				// one window. Truncating the prose to keep the decision visible is the
+				// right trade -- the prose has `v`, the options have nothing else.
+				const optLines: string[] = [];
 				if (sel.options.length) {
-					out.push("");
+					optLines.push("");
 					for (const o of sel.options) {
 						const t = o.tradeoff ? ` ${theme.fg("dim", `— ${o.tradeoff}`)}` : "";
-						out.push(`   ${theme.fg("accent", o.id)}: ${o.text}${t}`);
+						optLines.push(`   ${theme.fg("accent", o.id)}: ${o.text}${t}`);
 					}
 				}
-				if (sel.recommendation) {
-					for (const ln of wrap(`My pick: ${sel.recommendation}`, w - 2)) {
-						out.push(` ${theme.fg("dim", ln)}`);
-					}
-				}
-				out.push("");
-				// No hint line here: the footer below the scroll window already lists the
-				// keys. Drawing one in the body too showed two near-identical rows, and the
-				// body copy scrolled away while the footer stayed put.
+				// Deliberately NOT capped: this is the agent's recommendation, the one
+				// thing the summary view exists to surface alongside the options.
+				const pickLines: string[] = sel.recommendation
+					? wrap(`My pick: ${sel.recommendation}`, w - 2)
+						.map((ln) => ` ${theme.fg("dim", ln)}`)
+					: [];
+				const tailLines: string[] = [""];
 				if (sel.state === "answered") {
-					out.push(` ${theme.fg("success", "Answer:")} ${sel.answer ?? ""}`);
+					tailLines.push(` ${theme.fg("success", "Answer:")} ${sel.answer ?? ""}`);
 				}
+				const whyLines = sel.why ? wrap(`Why: ${sel.why}`, w - 2) : [];
+				// Labelled like `Why:` and flattened for the same reason: the summary is
+				// five lines of an argument, and paragraph structure (which paragraph break
+				// survived the cut) is what the full view is for.
+				const ctxLines = sel.context
+					? wrap(`Description: ${String(sel.context).replace(/\s+/g, " ").trim()}`, w - 2)
+					: [];
+				// Lines of the detail block already written (blank, key, Decision), plus
+				// everything the cap cannot touch below it.
+				const fixedAfter = 3 + optLines.length + pickLines.length + tailLines.length;
+				// Everything above and below the two capped sections, counted from the
+				// top of the BODY (header and list rows share this window).
+				const budget = Math.max(2, bodyH() - detailStart - fixedAfter);
+				const need = (a: number) => [whyLines, ctxLines].reduce((n, l) => {
+					if (!l.length) return n;
+					const shown = Math.min(a, l.length);
+					return n + shown + (l.length > shown ? 1 : 0); // +1 for the elision row
+				}, 0);
+				let allowance = SUMMARY_SECTION_LINES;
+				while (allowance > 1 && need(allowance) > budget) allowance--;
+				const pushCapped = (lines: string[]) => {
+					const cap = capSection(lines, allowance);
+					for (const ln of cap.lines) out.push(` ${ln}`);
+					if (cap.hidden) {
+						out.push(` ${theme.fg("dim",
+							`… ${cap.hidden} more line${cap.hidden === 1 ? "" : "s"} · v for full`)}`);
+					}
+				};
+				pushCapped(whyLines);
+				pushCapped(ctxLines);
+				for (const ln of optLines) out.push(ln);
+				for (const ln of pickLines) out.push(ln);
+				for (const ln of tailLines) out.push(ln);
 			}
 			return { lines: out, detailStart, selLine };
 		};
@@ -495,6 +603,33 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 			scroll = win.scroll;
 			return win;
 		};
+
+		/**
+		 * Keep the selected row in view. When the whole body does not fit, put the
+		 * selected row at the TOP so its detail fills the window and the rest is one
+		 * PgDn away; otherwise keep the row merely visible.
+		 */
+		const followSelection = (body: { lines: string[]; selLine: number }) => {
+			const win = clamp(body.lines.length);
+			if (body.lines.length - body.selLine > bodyH()) {
+				scroll = Math.min(body.selLine, win.max);
+			} else if (body.selLine < scroll) {
+				scroll = body.selLine;
+			} else if (body.selLine >= scroll + bodyH()) {
+				scroll = body.selLine - bodyH() + 1;
+			}
+			clamp(body.lines.length);
+		};
+
+		/**
+		 * A carried cursor may sit far down the list (fourth, tenth, thirtieth row),
+		 * and the re-opened screen starts scrolled to the top: without this the
+		 * selection would be off-screen and the list would look like it jumped anyway.
+		 * Pin it to the top of the window when the body overflows, the same way moving
+		 * the selection does, so its detail block reads from the beginning. Only the
+		 * first render follows; after that the user owns the scroll offset.
+		 */
+		let pendingFollow = selected > 0;
 
 		// Two modes, both handled by THIS component. Nested dialogs (`ctx.ui.input`,
 		// `ctx.ui.select`) are not usable here: a focused overlay retains input
@@ -564,7 +699,13 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 			detailScroll = win.scroll;
 			const visible = lines.slice(win.scroll, win.scroll + bodyH());
 			const pos = win.max > 0 ? theme.fg("dim", `  ${win.pct}%`) : "";
-			const foot = theme.fg("dim", " v/esc back · PgUp/PgDn · g/G · wheel") + pos;
+			// Answering works here too, so the answer keys are advertised: the full
+			// view is where a long decision actually gets read, and it must not be a
+			// dead end that forces `v` back to the summary first.
+			const hints = rows[selected]?.state === "open"
+				? " a answer · o option · v/esc back · PgUp/PgDn · g/G · wheel"
+				: " v/esc back · PgUp/PgDn · g/G · wheel";
+			const foot = theme.fg("dim", hints) + pos;
 			return [...visible, foot].map((l) => truncateToWidth(l, width));
 		};
 
@@ -575,6 +716,7 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 			out.push(theme.fg("accent", "─".repeat(w)));
 			out.push(` Answer ${theme.bold(cur?.key ?? "")}`);
 			out.push(theme.fg("accent", "─".repeat(w)));
+			const full = st.back === "detail" ? "esc full view" : "esc back";
 			if (st.mode === "option") {
 				(cur?.options ?? []).forEach((o, i) => {
 					const isSel = i === st.optCursor;
@@ -583,12 +725,12 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 						: truncateToWidth(label, w));
 				});
 				out.push("");
-				out.push(theme.fg("dim", " ↑↓ choose · enter answer · esc back"));
+				out.push(theme.fg("dim", ` ↑↓ choose · enter answer · ${full}`));
 			} else {
 				out.push("");
 				out.push(` ${st.draft}${theme.fg("accent", "▏")}`);
 				out.push("");
-				out.push(theme.fg("dim", " type your answer · enter save · esc back"));
+				out.push(theme.fg("dim", ` type your answer · enter save · ${full}`));
 			}
 			return out;
 		};
@@ -598,6 +740,11 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 				if (st.mode === "detail") return renderDetail(width);
 				if (st.mode !== "list") return renderAnswerPrompt();
 				const body = build();
+				if (pendingFollow) {
+					pendingFollow = false;
+					const max = Math.max(0, body.lines.length - bodyH());
+					scroll = Math.min(body.selLine, max);
+				}
 				const win = clamp(body.lines.length);
 				const visible = body.lines.slice(win.scroll, win.scroll + bodyH());
 				const pos = win.max > 0 ? theme.fg("dim", `  ${win.pct}%`) : "";
@@ -662,15 +809,17 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 						return;
 					}
 				}
-				const wasDetail = st.mode === "detail";
+				// Previous mode, so a transition can be classified: `v` from the list
+				// re-opens the description at its top, while cancelling an answer prompt
+				// that was opened FROM the description must keep the place you were
+				// reading.
+				const prevMode = st.mode;
 				const step = feedAnswer(st, data, {
 					canAnswer: !!cur && cur.state === "open",
 					optionCount: cur?.options.length ?? 0,
 				});
 				st = step.state;
-				// Opening the full view always starts at the top of the description;
-				// leaving it must not leave the list scrolled to where `v` scrolled to.
-				if (st.mode === "detail" && !wasDetail) detailScroll = 0;
+				if (st.mode === "detail" && prevMode === "list") detailScroll = 0;
 				if (step.close) return done(undefined);
 				if (step.discuss) {
 					return done({ kind: "discuss", key: cur!.key, source: cur!.source });
@@ -680,24 +829,18 @@ export async function runQuestionScreen(ctx: ExtensionContext, items: Question[]
 					const a = /^\d+$/.test(step.done.answer)
 						? (cur?.options[Number(step.done.answer)]?.id ?? step.done.answer)
 						: step.done.answer;
-					return done({ kind: "answer", key: cur!.key, source: cur!.source, answer: a });
+					return done({
+						kind: "answer",
+						key: cur!.key,
+						source: cur!.source,
+						answer: a,
+						index: selected,
+					});
 				}
 				if (step.move === "up") selected = Math.max(0, selected - 1);
 				else if (step.move === "down") selected = Math.min(rows.length - 1, selected + 1);
 				if (step.move) {
-					// Follow the selection. When the whole body does not fit, put the
-					// selected row at the top so the detail below it fills the window and
-					// the rest is one PgDn away; otherwise keep the row merely visible.
-					const body = build();
-					const win = clamp(body.lines.length);
-					if (body.lines.length - body.selLine > bodyH()) {
-						scroll = Math.min(body.selLine, win.max);
-					} else if (body.selLine < scroll) {
-						scroll = body.selLine;
-					} else if (body.selLine >= scroll + bodyH()) {
-						scroll = body.selLine - bodyH() + 1;
-					}
-					clamp(body.lines.length);
+					followSelection(build());
 				}
 				tui.requestRender();
 			},

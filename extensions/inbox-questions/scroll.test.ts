@@ -14,7 +14,7 @@ const theme = {
 	dim: (s: string) => s,
 } as any;
 
-/** A long question: context tall enough to need scrolling on a 20-row terminal. */
+/** A long question: Why and Description both far past the summary cap. */
 function longQuestion(overrides: Record<string, unknown> = {}) {
 	return {
 		key: "TICKET-1",
@@ -23,7 +23,7 @@ function longQuestion(overrides: Record<string, unknown> = {}) {
 		title: "A long one",
 		asked: "2026-01-01T00:00:00Z",
 		decision: "Pick one",
-		why: "Because reasons",
+		why: Array.from({ length: 40 }, (_, i) => `why line ${i}`).join(" "),
 		context: Array.from({ length: 220 }, (_, i) => `context line ${i}`).join(" "),
 		options: [
 			{ id: "A", text: "first" },
@@ -33,6 +33,23 @@ function longQuestion(overrides: Record<string, unknown> = {}) {
 		state: "open",
 		...overrides,
 	} as any;
+}
+
+/**
+ * A question whose summary still overflows the terminal: enough options to push
+ * the tail past the window even with Why/Description capped. The scroll tests
+ * need something taller than the screen, and the summary cap alone cannot be.
+ */
+function tallQuestion(overrides: Record<string, unknown> = {}) {
+	return longQuestion({
+		options: Array.from({ length: 30 }, (_, i) => ({
+			id: String(i + 1),
+			text: `option ${i} with a tradeoff`,
+			tradeoff: `tradeoff ${i}`,
+		})),
+		recommendation: "30, because it is last",
+		...overrides,
+	});
 }
 
 /** Drive one pass of the screen against a fake terminal and return it. */
@@ -65,15 +82,36 @@ async function openScreen(items: any[], rows = 20) {
 
 const body = (lines: string[]) => lines.slice(0, -1).join("\n");
 
+test("the summary caps Why and Description, so the options and pick stay visible", async () => {
+	// The list is the only screen ppark reads for most questions. An unbounded Why
+	// or Description pushed the options and the agent's pick off the bottom, so he
+	// had to open `v` just to see what he was choosing between. Each section is
+	// capped and says how much it withheld.
+	const s = await openScreen([longQuestion()], 24);
+	const summary = body(s.render());
+	assert.match(summary, /My pick: B/, "the pick is visible in the summary view");
+	assert.match(summary, /A: first/, "and so are the options");
+	assert.match(summary, /Why: why line 0/, "Why starts on screen");
+	assert.match(summary, /more line/, "and says how much it withheld");
+	assert.doesNotMatch(summary, /Why: why line 30/, "but not all of it");
+	assert.doesNotMatch(summary, /context line 30/, "nor all of the Description");
+
+	// The full view still has every word of both.
+	s.input("v");
+	const full = await readAll(s);
+	assert.match(full, /why line 30/, "v shows the rest of the Why");
+	assert.match(full, /context line 200/, "v shows the rest of the Description");
+});
+
 test("a long answer can be scrolled to its end, so nothing is cut off", async () => {
-	const s = await openScreen([longQuestion()], 20);
+	const s = await openScreen([tallQuestion()], 20);
 	const first = body(s.render());
 	assert.match(first, /Decision: Pick one/, "the answer starts on screen");
-	assert.doesNotMatch(first, /My pick: B/, "and the tail is below the fold");
+	assert.doesNotMatch(first, /because it is last/, "and the tail is below the fold");
 
 	for (let i = 0; i < 10; i++) s.input("\u001b[6~"); // page down
 	const last = body(s.render());
-	assert.match(last, /My pick: B/, "the bottom of the answer is reachable");
+	assert.match(last, /because it is last/, "the bottom of the answer is reachable");
 	// The key hints live only in the fixed footer row, drawn once. A second copy
 	// inside the scrollable body showed two near-identical rows at the bottom.
 	const all = s.render();
@@ -86,7 +124,7 @@ test("a long answer can be scrolled to its end, so nothing is cut off", async ()
 });
 
 test("scrolling back up returns to the top of the answer", async () => {
-	const s = await openScreen([longQuestion()], 20);
+	const s = await openScreen([tallQuestion()], 20);
 	for (let i = 0; i < 10; i++) s.input("\u001b[6~");
 	assert.doesNotMatch(body(s.render()), /Decision: Pick one/);
 	for (let i = 0; i < 20; i++) s.input("\u001b[5~"); // page up, clamped
@@ -94,7 +132,7 @@ test("scrolling back up returns to the top of the answer", async () => {
 });
 
 test("the view never renders more lines than the terminal has", async () => {
-	const s = await openScreen([longQuestion()], 20);
+	const s = await openScreen([tallQuestion()], 20);
 	for (let i = 0; i < 10; i++) {
 		assert.ok(s.render().length <= 20, `rendered ${s.render().length} lines`);
 		s.input("\u001b[6~");
