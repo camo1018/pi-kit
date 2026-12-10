@@ -89,10 +89,14 @@ test("s asks to discuss the question in its own session", () => {
 	assert.equal(step.state.mode, "list");
 });
 
-test("detail mode swallows s, so reading cannot spawn a session", () => {
+test("s discusses from the full view too, where a long decision gets read", () => {
 	const step = feedAnswer(detail(), "s", CAN);
-	assert.equal(step.discuss, undefined);
-	assert.equal(step.state.mode, "detail");
+	assert.equal(step.discuss, true);
+	assert.equal(step.close, undefined, "discussing must not close the screen first");
+	assert.equal(step.done, undefined, "and must not answer the question");
+
+	// Still inert on a question with nothing left to discuss.
+	assert.equal(feedAnswer(detail(), "s", NO).discuss, undefined);
 });
 
 test("up/down in list mode report a move instead of being swallowed", () => {
@@ -153,12 +157,12 @@ test("detail mode answers the same way the list does", () => {
 	assert.equal(feedAnswer(detail(), "a", CAN).state.mode, "text");
 	assert.equal(feedAnswer(detail(), "o", CAN).state.mode, "option");
 	assert.deepEqual(feedAnswer(detail(), "1", CAN).done, { answer: "0" });
-	// Movement and session-spawning stay list-only: the selection is behind `v`.
-	for (const k of ["j", "k", "s"]) {
+	// Movement stays list-only: the selection is behind `v` (the arrows scroll the
+	// document here instead, handled by the component).
+	for (const k of ["j", "k"]) {
 		const step = feedAnswer(detail(), k, CAN);
 		assert.equal(step.state.mode, "detail", `${k} does not leave the full view`);
 		assert.equal(step.move, undefined, `${k} must not move the list selection`);
-		assert.equal(step.discuss, undefined, `${k} must not start a session while reading`);
 	}
 });
 

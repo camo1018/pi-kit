@@ -109,6 +109,25 @@ test("s on the screen resolves with a discuss action, not an answer", async () =
 	assert.deepEqual(action, { kind: "discuss", key: "TICKET-42", source: "pr" });
 });
 
+test("s from the full view resolves with the same discuss action", async () => {
+	const s = await openScreen([question()]);
+	s.input("v");
+	assert.match(body(s.render()), /Description:/, "precondition: in the full view");
+	s.input("s");
+	const action = await s.result;
+	assert.deepEqual(action, { kind: "discuss", key: "TICKET-42", source: "pr" });
+});
+
+test("s does nothing on an already-answered question from the full view", async () => {
+	const s = await openScreen([question({ state: "answered", answer: "A", answeredAt: Date.now() })]);
+	s.input("v");
+	s.input("s");
+	assert.match(body(s.render()), /Description:/, "still reading, nothing resolved");
+	s.input("q"); // back to the list
+	s.input("q"); // and out
+	assert.equal(await s.result, undefined);
+});
+
 test("s does nothing on an already-answered question", async () => {
 	const s = await openScreen([question({ state: "answered", answer: "A", answeredAt: Date.now() })]);
 	s.input("s");

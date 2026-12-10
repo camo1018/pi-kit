@@ -354,6 +354,10 @@ export function feedAnswer(
 			return { state: { mode: "text", optCursor: 0, draft: "", back: "detail" } };
 		if (data === "o" && ctx.canAnswer && ctx.optionCount > 0)
 			return { state: { mode: "option", optCursor: 0, draft: "", back: "detail" } };
+		// `s` works here for the same reason the answer keys do: the full view is
+		// where a long decision actually gets read, so it is also where the
+		// conversation about it starts.
+		if (data === "s" && ctx.canAnswer) return { state: st, discuss: true };
 		if (/^[1-9]$/.test(data) && ctx.canAnswer) {
 			const i = Number(data) - 1;
 			if (i < ctx.optionCount) return { state: st, done: { answer: String(i) } };
@@ -703,7 +707,7 @@ export async function runQuestionScreen(
 			// view is where a long decision actually gets read, and it must not be a
 			// dead end that forces `v` back to the summary first.
 			const hints = rows[selected]?.state === "open"
-				? " a answer · o option · v/esc back · ↑↓/PgUp/PgDn · ←→ top/end"
+				? " a answer · o option · s discuss · v/esc back · ↑↓/PgUp/PgDn · ←→ top/end"
 				: " v/esc back · ↑↓/PgUp/PgDn · ←→ top/end";
 			const foot = theme.fg("dim", hints) + pos;
 			return [...visible, foot].map((l) => truncateToWidth(l, width));

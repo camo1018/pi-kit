@@ -27,7 +27,7 @@ inbox now provides for addons (`registerInboxHeaderProvider`, see below).
 | Answer with free text | `a` (from the list or the full view) |
 | Pick an option (menu) | `o` (from the list or the full view) |
 | Answer with option N | `1`–`9` (from the list or the full view) |
-| Talk it through in its own session | `s` |
+| Talk it through in its own session | `s` (from the list or the full view) |
 | Close | `esc` or `q` |
 
 ### Discussing a question (`s`)
@@ -78,10 +78,10 @@ The arrow keys are the document's, not the list's: `↑`/`↓` scroll one line a
 `←`/`→` jump to the top and the end. In the summary the same arrows move the
 selection instead, so nothing changes there.
 
-It is not a dead end: `a`, `o` and `1`–`9` answer from here exactly as they do
+It is not a dead end: `a`, `o`, `1`–`9` and `s` all work here exactly as they do
 in the summary, because the full view is where a long decision actually gets
-read. Cancelling that prompt (`esc`) returns to the full view, not the list.
-`s` stays list-only, so reading can never spawn a session.
+read. Cancelling an answer prompt (`esc`) returns to the full view, not the
+list.
 
 Two places surface it:
 
@@ -179,7 +179,7 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-76 tests across nine files (plus 2 sync tests that skip unless `INBOX_SYNC`
+78 tests across nine files (plus 2 sync tests that skip unless `INBOX_SYNC`
 is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
