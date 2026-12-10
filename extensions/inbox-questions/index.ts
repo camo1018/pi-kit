@@ -58,6 +58,7 @@ export {
 	ensureDir,
 	isDiscussionOption,
 	markDiscussing,
+	markdownDiscussedKeys,
 	openCount,
 	questionSources,
 	questionsDir,

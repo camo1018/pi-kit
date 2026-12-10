@@ -159,6 +159,56 @@ export function ensureDir(): string {
 	return dir;
 }
 
+/**
+ * Keys the producer's markdown queue marks `**Status:** DISCUSSING`, with the
+ * block title, keyed by key.
+ *
+ * WHY THE MARKDOWN IS READ AT ALL
+ * -------------------------------
+ * For the jira producer `questions.md` is the AUTHORITATIVE queue: the record
+ * JSON is derived from it. `markDiscussing` writes BOTH, but only the JSON was
+ * ever consulted here, and the JSON is ephemeral -- a closed record is deleted
+ * on the retention timer. So after an hour a discussed question had: a markdown
+ * block saying DISCUSSING (permanent) and no record at all. The producer's next
+ * `sync` then rebuilt it from the block, and because the block also has no
+ * `**Answer:**`, it came back as OPEN. Observed live: a question was discussed at
+ * 01:14, resurrected, and had to be discussed a second time at 11:11.
+ *
+ * Reading the mark here is what makes the fix stick: the discussion outlives the
+ * record, so it cannot be resurrected by a rebuild OR by an expiry.
+ */
+export function markdownDiscussedKeys(dir: string): Map<string, string> {
+	const out = new Map<string, string>();
+	// `questions.md` sits one dir up from `…/questions/`, beside the records. Only
+	// the jira producer keeps one; the others have no markdown queue at all.
+	const md = path.join(path.dirname(dir), "questions.md");
+	let text: string;
+	try {
+		text = fs.readFileSync(md, "utf-8");
+	} catch {
+		return out; // no markdown queue: nothing to reconcile
+	}
+	// Blocks are `## KEY — title` sections, so split on the heading and look only
+	// at THAT block: a DISCUSSING mark must never leak to a neighbouring key.
+	const starts: number[] = [];
+	const head = /^## (\S+) .*$/gm;
+	for (let m = head.exec(text); m; m = head.exec(text)) starts.push(m.index);
+	for (let i = 0; i < starts.length; i++) {
+		const start = starts[i];
+		const end = i + 1 < starts.length ? starts[i + 1] : text.length;
+		const block = text.slice(start, end);
+		const key = /^## (\S+) /.exec(block)?.[1];
+		if (!key) continue;
+		if (!/^\*\*Status:\*\*\s*DISCUSSING\b/im.test(block)) continue;
+		const title = block
+			.slice(block.indexOf(" ") + 1, block.indexOf("\n"))
+			.replace(/^\S+\s*—\s*/, "")
+			.trim();
+		out.set(key, title);
+	}
+	return out;
+}
+
 export function readQuestions(): Question[] {
 	const out: Question[] = [];
 	const now = Date.now();
@@ -166,17 +216,34 @@ export function readQuestions(): Question[] {
 		process.env.JIRA_AUTOPILOT_QUESTION_RETENTION_MS ?? DEFAULT_RETENTION_MS,
 	);
 	for (const src of questionSources()) {
+		// Keys the producer's markdown queue says were taken into a session. Read
+		// FIRST, because a discussed question must stay closed even when its JSON
+		// record is gone -- see markdownDiscussedKeys.
+		const discussed = markdownDiscussedKeys(src.dir);
 		let names: string[] = [];
 		try {
 			names = fs.readdirSync(src.dir).filter((n) => n.endsWith(".json"));
 		} catch {
-			continue; // a producer that has never asked anything
+			names = []; // a producer that has never asked anything
 		}
+		// A discussion the markdown records but whose JSON record has expired is
+		// still CLOSED. Synthesise the row from the markdown rather than let the
+		// question vanish from the list and reappear on the producer's next sync.
+		const seen = new Set<string>();
 		for (const name of names) {
 			const file = path.join(src.dir, name);
 			try {
 				const q = JSON.parse(fs.readFileSync(file, "utf-8")) as Question;
 				if (!q?.key) continue;
+				seen.add(q.key);
+				// An open record that the markdown marks DISCUSSING is closed: the mark
+				// is what the producer acts on, so honouring only the JSON here is how a
+				// discussed question got resurrected. `answered` outranks the mark -- a
+				// real decision outlives a session someone also opened.
+				if (q.state === "open" && discussed.has(q.key)) {
+					q.state = "discussing";
+					q.discussingAt = undefined;
+				}
 				// Only "open" belongs in the open list. "answered" and "discussing"
 				// stay briefly so the row flips to ✓/⋯ before expiring; "resolved" is the
 				// producer's bookkeeping that it has acted on the answer, and is not shown.
@@ -208,6 +275,23 @@ export function readQuestions(): Question[] {
 			} catch {
 				// unreadable/partial record — skip rather than break the list
 			}
+		}
+		// Marked DISCUSSING with no record on disk (the record expired). No
+		// `discussingAt`, so the retention sweep cannot delete what is not there;
+		// the row lives exactly as long as the markdown mark does.
+		for (const [key, title] of discussed) {
+			if (seen.has(key)) continue;
+			out.push({
+				key,
+				title,
+				asked: "",
+				decision: "",
+				context: "",
+				options: [],
+				state: "discussing",
+				source: src.id,
+				file: path.join(src.dir, `${key}.json`),
+			});
 		}
 	}
 	// Open first (oldest asked first), then the recently closed ones.

@@ -12,7 +12,7 @@ process.env.PR_AUTOPILOT_STATE = join(home, "pr");
 // without this the first "empty list" test counts the user's live questions.
 process.env.SELF_AUTOPILOT_STATE = join(home, "self");
 
-const { readQuestions, openCount, wrap, wrapBlock, writeAnswer, isDiscussionOption, withoutDiscussionOptions } = await import(
+const { readQuestions, openCount, wrap, wrapBlock, writeAnswer, isDiscussionOption, withoutDiscussionOptions, markdownDiscussedKeys } = await import(
 	"./index.ts",
 );
 
@@ -328,6 +328,101 @@ test("a record on disk with a discussion option is read WITHOUT it", () => {
 		"the phantom session option must not reach the list");
 	// Leave no live record behind: the tests below assert on the OPEN COUNT.
 	rmSync(dir, { recursive: true, force: true });
+});
+
+// ── a discussion outlives its record ────────────────────────────────────────
+// The record is EPHEMERAL (deleted an hour after it closes); the markdown
+// `**Status:** DISCUSSING` mark is PERMANENT. Honouring only the record meant a
+// discussed question vanished from the list and was then rebuilt as OPEN by the
+// producer's next sync -- so it had to be discussed a second time.
+
+function writeMd(text: string) {
+	// questions.md sits one dir up from .../questions/, beside the records.
+	writeFileSync(join(home, "questions.md"), text);
+}
+
+test("markdownDiscussedKeys reads only DISCUSSING blocks, scoped per block", () => {
+	rmSync(join(home, "questions"), { recursive: true, force: true });
+	mkdirSync(join(home, "questions"), { recursive: true });
+	writeMd(`# jira
+
+## TICKET-1 — discussed one
+**Status:** DISCUSSING
+
+**Decision needed:** pick
+
+## TICKET-2 — plain open
+**Status:** OPEN
+
+**Decision needed:** pick
+`);
+	const got = markdownDiscussedKeys(join(home, "questions"));
+	assert.deepEqual([...got.keys()], ["TICKET-1"],
+		"only the DISCUSSING block, and the mark must not leak to the next key");
+	assert.equal(got.get("TICKET-1"), "discussed one", "the title is recovered for the row");
+});
+
+test("a DISCUSSING mark with no record at all is still CLOSED, not open", () => {
+	// The expiry case: the record was swept an hour after the discussion, but the
+	// mark stands. It must not read as open, or the question is back.
+	rmSync(join(home, "questions"), { recursive: true, force: true });
+	mkdirSync(join(home, "questions"), { recursive: true });
+	writeMd(`# jira
+
+## TICKET-4159 — quota
+**Status:** DISCUSSING
+
+**Decision needed:** pick
+`);
+	const all = readQuestions();
+	const q = all.find((x) => x.key === "TICKET-4159");
+	assert.ok(q, "the discussed question must still be visible as a closed row");
+	assert.equal(q.state, "discussing");
+	assert.equal(q.title, "quota", "and it must not render as a bare key");
+	assert.equal(openCount(), 0, "a discussion is never counted as waiting on you");
+});
+
+test("an open record that the markdown marks DISCUSSING is read as closed", () => {
+	// The case that actually bit: sync wrote `open` back into the record while the
+	// block still said DISCUSSING. The mark is what the producer acts on, so it
+	// wins -- otherwise the list and the run disagree about the same question.
+	rmSync(join(home, "questions"), { recursive: true, force: true });
+	mkdirSync(join(home, "questions"), { recursive: true });
+	writeMd(`# jira
+
+## TICKET-77 — discussed
+**Status:** DISCUSSING
+
+**Decision needed:** pick
+`);
+	writeQ("TICKET-77.json", {
+		key: "TICKET-77", title: "discussed", asked: "1", decision: "pick",
+		context: "c", options: [], state: "open",
+	});
+	const q = readQuestions().find((x) => x.key === "TICKET-77");
+	assert.ok(q);
+	assert.equal(q.state, "discussing", "the mark outranks a stale `open` record");
+	assert.equal(openCount(), 0);
+});
+
+test("a real answer outranks the discussion mark", () => {
+	// A decision is not undone by a session someone also opened.
+	rmSync(join(home, "questions"), { recursive: true, force: true });
+	mkdirSync(join(home, "questions"), { recursive: true });
+	writeMd(`# jira
+
+## TICKET-99 — both
+**Status:** DISCUSSING
+
+**Decision needed:** pick
+`);
+	writeQ("TICKET-99.json", {
+		key: "TICKET-99", title: "both", asked: "1", decision: "pick", context: "c",
+		options: [], state: "answered", answer: "A", answeredAt: Date.now(),
+	});
+	const q = readQuestions().find((x) => x.key === "TICKET-99");
+	assert.ok(q);
+	assert.equal(q.state, "answered");
 });
 
 test("a resolved record is neither listed nor counted", () => {
