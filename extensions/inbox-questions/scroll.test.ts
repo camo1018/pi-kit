@@ -196,3 +196,49 @@ test("the detail view never renders more lines than the terminal has", async () 
 		s.input("\u001b[6~");
 	}
 });
+
+// --- arrow keys in the full view -------------------------------------------
+// The full view is a document, so it gets line-wise arrows and left/right for the
+// two ends. In the list the same arrows move the SELECTION, which must not change.
+
+test("arrow keys scroll the full view line by line, left/right jump to the ends", async () => {
+	const s = await openScreen([longQuestion()], 20);
+	s.input("v");
+	const top = body(s.render());
+	assert.match(top, /Why:/, "the description starts at the top");
+
+	s.input("\u001b[B"); // down
+	const down = body(s.render()).split("\n");
+	assert.notEqual(down[0], top.split("\n")[0], "down scrolls one line, not a page");
+	assert.equal(down[0], top.split("\n")[1], "exactly one line: the second becomes the first");
+
+	s.input("\u001b[A"); // up
+	assert.equal(body(s.render()), top, "up returns to exactly where we were");
+
+	s.input("\u001b[C"); // right = end
+	const end = body(s.render());
+	assert.doesNotMatch(end, /Why:/, "right jumps to the end of the document");
+	assert.match(end, /context line 2\d\d/, "where the description actually ends");
+
+	s.input("\u001b[D"); // left = top
+	assert.equal(body(s.render()), top, "left returns to the top");
+});
+
+test("arrow scrolling in the full view stops at both ends instead of wrapping", async () => {
+	const s = await openScreen([longQuestion()], 20);
+	s.input("v");
+	for (let i = 0; i < 5; i++) s.input("\u001b[A");
+	assert.match(body(s.render()), /Why:/, "up at the top stays at the top");
+
+	for (let i = 0; i < 400; i++) s.input("\u001b[B");
+	const bottom = body(s.render());
+	for (let i = 0; i < 5; i++) s.input("\u001b[B");
+	assert.equal(body(s.render()), bottom, "down at the end stays at the end");
+});
+
+test("arrows still move the list SELECTION, not the list scroll", async () => {
+	const s = await openScreen([longQuestion({ key: "TICKET-1" }), longQuestion({ key: "TICKET-2", title: "second" })], 20);
+	assert.match(body(s.render()), /TICKET-1/, "on the first question");
+	s.input("\u001b[B"); // down
+	assert.match(body(s.render()), /TICKET-2 — second/, "the selection moved, it did not scroll");
+});

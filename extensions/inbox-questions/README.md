@@ -21,7 +21,8 @@ inbox now provides for addons (`registerInboxHeaderProvider`, see below).
 | Open the list from the inbox | `q` (when questions are open) |
 | Move between questions | `↑` `↓` / `j` `k` |
 | Scroll the answer | `PgUp`/`PgDn`, `ctrl+u`/`ctrl+d`, mouse wheel |
-| Jump to top / end of the answer | `g` / `G` |
+| Scroll the full view one line | `↑` / `↓` (full view only) |
+| Jump to top / end of the answer | `g` / `G`, or `←` / `→` in the full view |
 | Read the full question (`v` view) | `v` (then `esc`/`v`/`q` to go back) |
 | Answer with free text | `a` (from the list or the full view) |
 | Pick an option (menu) | `o` (from the list or the full view) |
@@ -72,6 +73,10 @@ labels each part (`Why:`, `Description:`, `Options:`, `My pick:`), so nothing is
 elided. `v`, `esc` and `q` return to the list rather than closing the screen,
 and `PgUp`/`PgDn`/`g`/`G`/ mouse wheel page it independently of the list's own
 scroll position.
+
+The arrow keys are the document's, not the list's: `↑`/`↓` scroll one line and
+`←`/`→` jump to the top and the end. In the summary the same arrows move the
+selection instead, so nothing changes there.
 
 It is not a dead end: `a`, `o` and `1`–`9` answer from here exactly as they do
 in the summary, because the full view is where a long decision actually gets
@@ -174,7 +179,7 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-73 tests across nine files (plus 2 sync tests that skip unless `INBOX_SYNC`
+76 tests across nine files (plus 2 sync tests that skip unless `INBOX_SYNC`
 is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,

@@ -703,8 +703,8 @@ export async function runQuestionScreen(
 			// view is where a long decision actually gets read, and it must not be a
 			// dead end that forces `v` back to the summary first.
 			const hints = rows[selected]?.state === "open"
-				? " a answer · o option · v/esc back · PgUp/PgDn · g/G · wheel"
-				: " v/esc back · PgUp/PgDn · g/G · wheel";
+				? " a answer · o option · v/esc back · ↑↓/PgUp/PgDn · ←→ top/end"
+				: " v/esc back · ↑↓/PgUp/PgDn · ←→ top/end";
 			const foot = theme.fg("dim", hints) + pos;
 			return [...visible, foot].map((l) => truncateToWidth(l, width));
 		};
@@ -788,6 +788,31 @@ export async function runQuestionScreen(
 						else scroll = win.scroll;
 					};
 					const offset = () => (detail ? detailScroll : scroll);
+					// The full view is a document, so its arrow keys page it line by line and
+					// jump to either end. In the list the arrows move the SELECTION instead
+					// (the reducer below), and left/right have no meaning there.
+					if (detail) {
+						if (matchesKey(data, Key.up)) {
+							setScroll(offset() - 1);
+							tui.requestRender();
+							return;
+						}
+						if (matchesKey(data, Key.down)) {
+							setScroll(offset() + 1);
+							tui.requestRender();
+							return;
+						}
+						if (matchesKey(data, Key.left)) {
+							setScroll(0);
+							tui.requestRender();
+							return;
+						}
+						if (matchesKey(data, Key.right)) {
+							setScroll(Number.MAX_SAFE_INTEGER);
+							tui.requestRender();
+							return;
+						}
+					}
 					if (matchesKey(data, Key.pageDown) || matchesKey(data, Key.ctrl("d")) || data === " ") {
 						setScroll(offset() + page);
 						tui.requestRender();
