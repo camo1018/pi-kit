@@ -53,10 +53,18 @@ real, public, unretractable APPROVE, and discussing a question is not a
 sign-off. Keeping the states distinct is what makes "take no action" safe to
 guarantee.
 
-The seed also names the `answer_question` tool, which this extension registers.
-When the two of you settle it, the agent calls
-`answer_question({source, key, answer})`, so the outcome is on the record even
-though nothing was waiting on it.
+The seed deliberately does **not** name a tool to write the decision back: `s`
+already closed the record as `discussing`, and a closed record is deleted on the
+retention timer, so a writeback would report success into a file nothing reads.
+If the decision needs to outlive the session it belongs where it has a reader —
+the ticket or the PR.
+
+**A session option is not an option.** Because `s` exists, an option whose text
+offers to take the question into a session is a dead branch: picking it can only
+write an ANSWER, which the producer then acts on as a decision — the opposite of
+what the text promises. So a producer refuses to write one, and the reader drops
+any that already exist on disk (`withoutDiscussionOptions` in
+`lib/questions.ts`), so the list never renders a choice that cannot work.
 
 A background agent rather than a foreground session is deliberate: in
 orchestrator mode `ctx.newSession` lands on a blank home session and the inbox
@@ -197,8 +205,9 @@ is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
   corrupt-record tolerance, wrapping (including `wrapBlock` paragraph breaks and
-  hard-breaking an over-long token), the per-producer answer routing, and the
-  two answer-write invariants.
+  hard-breaking an over-long token), the per-producer answer routing, the two
+  answer-write invariants, and that a discussion option is dropped on read while
+  a legitimate option survives.
 - `answer-modes.test.ts` — the answer-mode state machine (list/option/text/detail)
   and the `scrollWindow` maths.
 - `scroll.test.ts` — a question taller than the terminal: the bottom of the

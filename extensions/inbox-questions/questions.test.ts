@@ -12,7 +12,7 @@ process.env.PR_AUTOPILOT_STATE = join(home, "pr");
 // without this the first "empty list" test counts the user's live questions.
 process.env.SELF_AUTOPILOT_STATE = join(home, "self");
 
-const { readQuestions, openCount, wrap, wrapBlock, writeAnswer } = await import(
+const { readQuestions, openCount, wrap, wrapBlock, writeAnswer, isDiscussionOption, withoutDiscussionOptions } = await import(
 	"./index.ts",
 );
 
@@ -258,6 +258,76 @@ test("answering a self question writes to its dir, not the pr or jira dir", () =
 		}
 		assert.deepEqual(files, [], `a self answer may not be filed under ${label}`);
 	}
+});
+
+// ── discussion is a CONTROL, never an option ─────────────────────────────────
+// Taking a question into a session has its own control (`s`, and the phone's
+// "Talk it through in a session…"), which closes the record as `discussing`.
+// An option promising the same thing is a dead branch that renders as a real
+// choice, and answering it would become a DECISION. Seen live on a capture
+// ticket whose third option read "Stop; you take it into a session."
+
+test("an option that offers to take the question into a session is recognised", () => {
+	for (const text of [
+		"Stop; you take TICKET-4326 into a session.",
+		"Take it into a discussion session",
+		"take this into a new session",
+		"Discuss it before I answer",
+		"Hand it over as a session",
+	]) {
+		assert.equal(isDiscussionOption({ text }), true, `should be flagged: ${text}`);
+	}
+});
+
+test("legitimate options mentioning a code-level session are NOT dropped", () => {
+	// A trade-off can legitimately talk about a session, and an option can be
+	// about one -- the exclusion is the promise to hand the QUESTION over.
+	for (const text of [
+		"Resolve the threads myself",
+		"Keep pushing; raise the cap for this PR",
+		"Stop touching this PR entirely",
+		"Approve as-is",
+		"Make the worker-pool teardown failure-isolated",
+	]) {
+		assert.equal(isDiscussionOption({ text }), false, `must not be flagged: ${text}`);
+	}
+	// The trade-off half is never consulted, so prose there cannot drop an option.
+	assert.equal(
+		isDiscussionOption({ text: "Approve as-is", tradeoff: "one raising session.close() escapes" }),
+		false,
+	);
+});
+
+test("withoutDiscussionOptions keeps the others and preserves order", () => {
+	const kept = withoutDiscussionOptions([
+		{ id: "A", text: "Approve as-is" },
+		{ id: "B", text: "Approve after the fix" },
+		{ id: "C", text: "Stop; you take TICKET-4326 into a session." },
+	]);
+	assert.deepEqual(kept.map((o) => o.id), ["A", "B"]);
+});
+
+test("a record on disk with a discussion option is read WITHOUT it", () => {
+	// Records are written by the producers and by hand, and the ones already on
+	// disk predate the rule -- so the reader must enforce it too.
+	const dir = join(home, "questions");
+	rmSync(dir, { recursive: true, force: true });
+	mkdirSync(dir, { recursive: true });
+	writeQ("TICKET-4326.json", {
+		key: "TICKET-4326", title: "t", asked: "1", decision: "d", context: "c",
+		state: "open",
+		options: [
+			{ id: "A", text: "Suppress the read-path extend" },
+			{ id: "B", text: "Leave it and extend on top" },
+			{ id: "C", text: "Stop; you take TICKET-4326 into a session." },
+		],
+	});
+	const q = readQuestions().find((x) => x.key === "TICKET-4326");
+	assert.ok(q);
+	assert.deepEqual(q.options.map((o) => o.id), ["A", "B"],
+		"the phantom session option must not reach the list");
+	// Leave no live record behind: the tests below assert on the OPEN COUNT.
+	rmSync(dir, { recursive: true, force: true });
 });
 
 test("a resolved record is neither listed nor counted", () => {

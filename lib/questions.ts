@@ -27,6 +27,49 @@ export interface QuestionOption {
 	tradeoff?: string;
 }
 
+/**
+ * Patterns for an option that offers to "take the question into a session".
+ *
+ * Such an option must never be offered. Taking a question into a discussion has
+ * its own control in BOTH front ends (`s` in the TUI list, "Talk it through in a
+ * session…" on the phone), and that control closes the record as `discussing`.
+ * An option can only answer the record ("C"), which the job then acts on as a
+ * decision — the opposite of what the text promises. It is also unreachable in
+ * practice: taking the session first makes the row non-open, so the option can
+ * no longer be picked. So it is a dead branch that reads as a real choice. Seen
+ * live on a capture ticket (`C: Stop; you take it into a session.`).
+ *
+ * Matched against the option TEXT only, never the trade-off: a legitimate option
+ * may legitimately discuss a code-level session ("one raising session.close()"),
+ * and the promise to hand the question over is always in the text.
+ */
+const DISCUSSION_OPTION_PATTERNS: RegExp[] = [
+	/\b(?:in|into|as)\s+(?:a\s+)?(?:new\s+|own\s+|separate\s+|interactive\s+)?(?:discussion\s+)?session\b/i,
+	/\btake\s+(?:it|this|that|these|them)\b[^.\n]{0,40}\bsession\b/i,
+	/\bdiscuss(?:ing|ion)?\s+(?:it|this|that|them)\b/i,
+]
+
+/** True when this option is really the `s`/discuss control wearing an option id. */
+export function isDiscussionOption(opt: { text?: string }): boolean {
+	const text = String(opt?.text ?? "");
+	if (!text.trim()) return false;
+	return DISCUSSION_OPTION_PATTERNS.some((re) => re.test(text));
+}
+
+/**
+ * Drop discussion-offering options from a record read off disk.
+ *
+ * Filtered on READ rather than only at the producer, because records are written
+ * by three separate Python helpers (and by hand), and because records already on
+ * disk predate the rule. The list is the surface that must never show the
+ * phantom choice, and every front end goes through here.
+ */
+export function withoutDiscussionOptions(
+	options: QuestionOption[] | undefined,
+): QuestionOption[] {
+	return (options ?? []).filter((o) => !isDiscussionOption(o));
+}
+
 export interface Question {
 	key: string;
 	title: string;
@@ -151,9 +194,17 @@ export function readQuestions(): Question[] {
 					}
 					continue;
 				}
+				// An option that offers to take the question into a session is the
+				// discuss control wearing an option id -- see isDiscussionOption.
+				// Drop it so the list never shows a choice that cannot work.
 				// Tag the source so writeAnswer knows which dir to write back to,
 				// and prefix the key so two jobs cannot shadow each other.
-				out.push({ ...q, source: src.id, file });
+				out.push({
+					...q,
+					options: withoutDiscussionOptions(q.options),
+					source: src.id,
+					file,
+				});
 			} catch {
 				// unreadable/partial record — skip rather than break the list
 			}
