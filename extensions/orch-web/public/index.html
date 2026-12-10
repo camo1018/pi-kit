@@ -780,6 +780,12 @@
       card.append(el("div", "qanswer", `✓ ${q.answer || "answered"}`));
       return card;
     }
+    // Discussed and therefore CLOSED: he is handling it himself, so the job that
+    // asked stands down. Distinct from answered -- this is not a decision.
+    if (q.state === "discussing") {
+      card.append(el("div", "qanswer", "⋯ Discussing in a session"));
+      return card;
+    }
     // The phone's `s`: argue the question in a session of its own instead of
     // picking from the list. Same seed and same background agent the TUI
     // starts (`POST /api/questions/discuss`), so the session can close the

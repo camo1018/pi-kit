@@ -3,8 +3,8 @@
  * `/questions` list does, and an answer from the phone lands in the record the
  * producer polls.
  *
- * These are the parts that break silently -- a source/id mismatch, or an answer
- * written into the wrong producer's directory -- so they are exercised against a
+ * These are the parts that break silently — a source/id mismatch, or an answer
+ * written into the wrong producer's directory — so they are exercised against a
  * throwaway state tree rather than a live daemon.
  */
 
@@ -17,13 +17,16 @@ import { test } from "node:test";
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "orch-web-q-"));
 process.env.HOME = home;
 const jira = path.join(home, "jira");
-const pr = path.join(home, "pr");
-
+const self = path.join(home, "self");
 process.env.JIRA_AUTOPILOT_STATE = jira;
-process.env.PR_AUTOPILOT_STATE = pr;
+process.env.SELF_AUTOPILOT_STATE = self;
+// No PR producer in this test: the dir is simply absent, so it contributes
+// nothing. Pointing it at a missing dir under the scratch tree (not at the
+// default) is what keeps a live pr-review question out of these counts.
+process.env.PR_AUTOPILOT_STATE = path.join(home, "pr-absent");
 
 const { questionChoices } = await import("./server.ts");
-const { answerByKey, discussionByKey, discussionSeed } = await import(
+const { answerByKey, discussionByKey, discussionSeed, takeForDiscussion } = await import(
 	"../../lib/questions.ts",
 );
 
@@ -46,7 +49,6 @@ const base = {
 };
 
 test("an absent producer contributes nothing and does not throw", () => {
-	// Both configured state dirs are missing at this point.
 	const got = questionChoices();
 	assert.equal(got.open, 0);
 	assert.deepEqual(got.questions, []);
@@ -54,12 +56,12 @@ test("an absent producer contributes nothing and does not throw", () => {
 
 test("questions from every producer are returned, tagged with their source", () => {
 	writeQ(jira, "PROJ-1.json", { ...base, key: "PROJ-1" });
-	writeQ(pr, "example-repo#7.json", { ...base, key: "example-repo#7" });
+	writeQ(self, "round-cap-1.json", { ...base, key: "round-cap-1" });
 	const got = questionChoices();
 	assert.equal(got.open, 2);
 	const bySource = new Map(got.questions.map((q) => [q.source, q.key]));
 	assert.equal(bySource.get("jira"), "PROJ-1");
-	assert.equal(bySource.get("pr"), "example-repo#7");
+	assert.equal(bySource.get("self"), "round-cap-1");
 });
 
 test("the record's file path is not on the wire", () => {
@@ -70,24 +72,21 @@ test("the record's file path is not on the wire", () => {
 });
 
 test("answering by source+key writes to that producer's dir, and only there", () => {
-	const answered = answerByKey("pr", "example-repo#7", "A");
+	const answered = answerByKey("self", "round-cap-1", "A");
 	assert.ok(answered);
 	assert.equal(answered.state, "answered");
 
-	const prRec = JSON.parse(
-		fs.readFileSync(
-			path.join(pr, "questions", "example-repo#7.json"),
-			"utf-8",
-		),
+	const selfRec = JSON.parse(
+		fs.readFileSync(path.join(self, "questions", "round-cap-1.json"), "utf-8"),
 	);
-	assert.equal(prRec.state, "answered");
-	assert.equal(prRec.answer, "A");
-	assert.ok(prRec.answeredAt);
+	assert.equal(selfRec.state, "answered");
+	assert.equal(selfRec.answer, "A");
+	assert.ok(selfRec.answeredAt);
 
 	const jiraRec = JSON.parse(
 		fs.readFileSync(path.join(jira, "questions", "PROJ-1.json"), "utf-8"),
 	);
-	assert.equal(jiraRec.state, "open", "a pr answer must not close a jira question");
+	assert.equal(jiraRec.state, "open", "a self answer must not close a jira question");
 });
 
 test("an answered question leaves the open count but stays visible", () => {
@@ -95,28 +94,28 @@ test("an answered question leaves the open count but stays visible", () => {
 	assert.equal(got.open, 1);
 	assert.equal(got.questions.length, 2, "answered rows linger for the retention window");
 	assert.equal(
-		got.questions.find((q) => q.key === "example-repo#7")?.answer,
+		got.questions.find((q) => q.key === "round-cap-1")?.answer,
 		"A",
 	);
 });
 
 test("the same key under two producers is addressable independently", () => {
 	writeQ(jira, "dupkey.json", { ...base, key: "dupkey" });
-	writeQ(pr, "dupkey.json", { ...base, key: "dupkey", decision: "the other one" });
+	writeQ(self, "dupkey.json", { ...base, key: "dupkey", decision: "the other one" });
 	const before = questionChoices();
 	assert.equal(before.open, 3);
 
-	// jira is the one that gets answered, and pr stays open.
+	// jira is the one that gets answered, and self stays open.
 	assert.ok(answerByKey("jira", "dupkey", "B"));
 	const after = questionChoices();
 	const jiraQ = after.questions.find((q) => q.key === "dupkey" && q.source === "jira");
-	const prQ = after.questions.find((q) => q.key === "dupkey" && q.source === "pr");
+	const selfQ = after.questions.find((q) => q.key === "dupkey" && q.source === "self");
 	assert.equal(jiraQ?.answer, "B");
-	assert.equal(prQ?.state, "open");
+	assert.equal(selfQ?.state, "open");
 });
 
 test("answering an unknown or already-answered pair does nothing", () => {
-	assert.equal(answerByKey("pr", "no-such-key", "A"), undefined);
+	assert.equal(answerByKey("self", "no-such-key", "A"), undefined);
 	const again = answerByKey("jira", "dupkey", "C");
 	assert.equal(again?.state, "answered", "re-answering is idempotent, not an error");
 	const rec = JSON.parse(
@@ -179,9 +178,50 @@ test("an already-answered question starts no session", () => {
 	);
 });
 
+test("taking a question into a session CLOSES it, so the job stands down", () => {
+	// The whole point of `s`: he chose to handle it with more involvement, so
+	// nothing the asking job was waiting on should fire. That makes the record
+	// `discussing`, NOT `answered` -- an answered approve question authorises a
+	// real public APPROVE, and taking a question to a session is not a sign-off.
+	writeQ(jira, "PROJ-11.json", { ...base, key: "PROJ-11", title: "take me over" });
+	const taken = takeForDiscussion("jira", "PROJ-11");
+	assert.ok(taken, "an open question can be taken");
+	assert.equal(taken.question.key, "PROJ-11");
+
+	const rec = JSON.parse(
+		fs.readFileSync(path.join(jira, "questions", "PROJ-11.json"), "utf-8"),
+	);
+	assert.equal(rec.state, "discussing", "closed, not answered");
+	assert.ok(rec.discussingAt, "and stamped, so the retention sweep can age it");
+	assert.equal(rec.answer, undefined, "no answer was invented for it");
+
+	// Closed means closed: it is off the open count and cannot be taken twice.
+	assert.equal(
+		questionChoices().questions.filter((q) => q.key === "PROJ-11" && q.state === "open")
+			.length,
+		0,
+	);
+	assert.equal(takeForDiscussion("jira", "PROJ-11"), undefined, "cannot be taken twice");
+	assert.equal(discussionByKey("jira", "PROJ-11"), undefined);
+});
+
+test("a discussed question is never read as authorisation to answer it", () => {
+	// `answerByKey` returns the record unchanged for anything not open, so a
+	// discuss-then-answer race cannot overwrite the closed state with an answer.
+	writeQ(jira, "PROJ-12.json", { ...base, key: "PROJ-12", title: "no answer please" });
+	takeForDiscussion("jira", "PROJ-12");
+	const after = answerByKey("jira", "PROJ-12", "A");
+	assert.equal(after?.state, "discussing", "the discuss state wins");
+	const rec = JSON.parse(
+		fs.readFileSync(path.join(jira, "questions", "PROJ-12.json"), "utf-8"),
+	);
+	assert.equal(rec.state, "discussing");
+	assert.equal(rec.answer, undefined, "no answer was written onto it");
+});
+
 test("a discuss lookup is scoped to its producer, like answering is", () => {
-	// PROJ-9 exists under jira only in this tree; claiming it is `pr` must not
+	// PROJ-9 exists under jira only in this tree; claiming it is `self` must not
 	// start a session about a different job's question.
-	assert.equal(discussionByKey("pr", "PROJ-9"), undefined);
+	assert.equal(discussionByKey("self", "PROJ-9"), undefined);
 	assert.equal(discussionByKey("jira", "no-such-key"), undefined);
 });

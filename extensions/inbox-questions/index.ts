@@ -40,6 +40,7 @@ import {
 	ensureDir,
 	openCount,
 	readQuestions,
+	takeForDiscussion,
 	wrap,
 	wrapBlock,
 	writeAnswer,
@@ -55,10 +56,12 @@ export {
 	discussionByKey,
 	discussionSeed,
 	ensureDir,
+	markDiscussing,
 	openCount,
 	questionSources,
 	questionsDir,
 	readQuestions,
+	takeForDiscussion,
 	wrap,
 	wrapBlock,
 	writeAnswer,
@@ -270,6 +273,16 @@ export async function showQuestions(
 			?? items.find((x) => x.key === action.key);
 		if (!q) return;
 		if (action.kind === "discuss") {
+			// Taking a question into a session CLOSES it: the human chose to handle it
+			// with more involvement, so nothing the job was waiting on should fire.
+			// Claim it before spawning, so the record is already `discussing` when the
+			// session starts and a second front end cannot start it again.
+			const taken = takeForDiscussion(q.source ?? "", q.key);
+			if (!taken) {
+				ctx.ui.notify(`${q.key} is no longer waiting.`, "info");
+				items = readQuestions();
+				continue;
+			}
 			// Leave the list before starting the session: the caller spawns a
 			// background agent, and the inbox is the window it shows up in.
 			onDiscuss?.(q);
@@ -496,8 +509,11 @@ export async function runQuestionScreen(
 		// document from the list, so one offset cannot serve both.
 		let detailScroll = 0;
 		const open = items.filter((q) => q.state === "open");
+		// Both closed states sit below the open ones: `answered` is a decision the job
+		// acts on, `discussing` means the human took it over. Neither is waiting.
 		const answered = items.filter((q) => q.state === "answered");
-		const rows = [...open, ...answered];
+		const discussing = items.filter((q) => q.state === "discussing");
+		const rows = [...open, ...discussing, ...answered];
 		// The queue can shrink between screens (answered rows age out), so a carried
 		// cursor index is clamped rather than trusted.
 		selected = Math.min(selected, Math.max(0, rows.length - 1));
@@ -517,6 +533,7 @@ export async function runQuestionScreen(
 			const bar = theme.fg("accent", "─".repeat(w));
 			out.push(bar);
 			const head = ` Questions  ${theme.fg("warning", `${open.length} awaiting`)}` +
+				(discussing.length ? theme.fg("dim", ` · ${discussing.length} discussing`) : "") +
 				(answered.length ? theme.fg("dim", ` · ${answered.length} answered`) : "");
 			out.push(head);
 			out.push(bar);
@@ -524,7 +541,10 @@ export async function runQuestionScreen(
 			rows.forEach((q, i) => {
 				const isSel = i === selected;
 				if (isSel) selLine = out.length;
-				const mark = q.state === "open" ? theme.fg("warning", "●") : theme.fg("success", "✓");
+				const mark =
+					q.state === "open" ? theme.fg("warning", "●")
+					: q.state === "discussing" ? theme.fg("dim", "⋯")
+					: theme.fg("success", "✓");
 				const label = ` ${mark} ${q.key} — ${q.title}`;
 				out.push(isSel
 					? theme.bg("selectedBg", theme.bold(truncateToWidth(label, w)))
@@ -563,6 +583,11 @@ export async function runQuestionScreen(
 				const tailLines: string[] = [""];
 				if (sel.state === "answered") {
 					tailLines.push(` ${theme.fg("success", "Answer:")} ${sel.answer ?? ""}`);
+				} else if (sel.state === "discussing") {
+					// Say why nothing will happen next: a discussed question is closed on
+					// purpose, not forgotten, and the job that asked has stood down.
+					tailLines.push(` ${theme.fg("dim",
+						"Discussing in a session · the job that asked will take no action")}`);
 				}
 				const whyLines = sel.why ? wrap(`Why: ${sel.why}`, w - 2) : [];
 				// Labelled like `Why:` and flattened for the same reason: the summary is
@@ -692,6 +717,15 @@ export async function runQuestionScreen(
 			if (q.state === "answered") {
 				for (const ln of wrapBlock(`Answer: ${q.answer ?? ""}`, w - 2)) {
 					out.push(` ${theme.fg("success", ln)}`);
+				}
+			} else if (q.state === "discussing") {
+				out.push(" " + theme.bold("Discussing:"));
+				for (const ln of wrapBlock(
+					"This one was taken into a session, so it is closed: the job that " +
+						"asked will take no action on it. Decide it in that session.",
+					w - 4,
+				)) {
+					out.push(`   ${theme.fg("dim", ln)}`);
 				}
 			}
 			return out;

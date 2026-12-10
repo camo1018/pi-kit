@@ -19,7 +19,7 @@ import * as path from "node:path";
 /** How long an answered question stays visible before its record is deleted. */
 export const DEFAULT_RETENTION_MS = 60 * 60 * 1000; // 1 hour
 
-export type QuestionState = "open" | "answered";
+export type QuestionState = "open" | "answered" | "discussing";
 
 export interface QuestionOption {
 	id: string;
@@ -39,6 +39,14 @@ export interface Question {
 	blockedOn?: string;
 	answer?: string;
 	answeredAt?: number;
+	/**
+	 * Set when the question was taken into a discussion session (`s`). A
+	 * discussed question is COMPLETE: the human chose to handle it with more
+	 * involvement, so the job that asked must take no action on it. It is
+	 * deliberately NOT `answered` — an answered approval question authorises a
+	 * real APPROVE, and discussing is not a decision.
+	 */
+	discussingAt?: number;
 	state: QuestionState;
 	/** Which producer owns this record (set by readQuestions, not on disk). */
 	source?: string;
@@ -126,15 +134,16 @@ export function readQuestions(): Question[] {
 			try {
 				const q = JSON.parse(fs.readFileSync(file, "utf-8")) as Question;
 				if (!q?.key) continue;
-				// Only "open" belongs in the list. "answered" stays briefly so the
-				// row flips to ✓ before expiring; "resolved" is the producer's
-				// bookkeeping that it has acted on the answer, and is not shown.
-				if (q.state !== "open" && q.state !== "answered") continue;
-				if (
-					q.state === "answered" &&
-					q.answeredAt &&
-					now - q.answeredAt > retention
-				) {
+				// Only "open" belongs in the open list. "answered" and "discussing"
+				// stay briefly so the row flips to ✓/⋯ before expiring; "resolved" is the
+				// producer's bookkeeping that it has acted on the answer, and is not shown.
+				if (q.state !== "open" && q.state !== "answered" && q.state !== "discussing")
+					continue;
+				const closedAt =
+					q.state === "answered" ? q.answeredAt
+					: q.state === "discussing" ? q.discussingAt
+					: undefined;
+				if (q.state !== "open" && closedAt && now - closedAt > retention) {
 					try {
 						fs.rmSync(file, { force: true });
 					} catch {
@@ -150,10 +159,13 @@ export function readQuestions(): Question[] {
 			}
 		}
 	}
-	// Open first (oldest asked first), then recently answered.
+	// Open first (oldest asked first), then the recently closed ones.
 	out.sort((a, b) => {
 		if (a.state !== b.state) return a.state === "open" ? -1 : 1;
-		return a.asked.localeCompare(b.asked);
+		// A record can arrive without `asked` (a hand-written or partially written
+		// one). Sorting reads it, so an absent field used to throw and take the
+		// WHOLE list down -- one bad record hiding every question.
+		return String(a.asked ?? "").localeCompare(String(b.asked ?? ""));
 	});
 	return out;
 }
@@ -186,6 +198,64 @@ export function writeAnswer(q: Question, answer: string): void {
 	// for sync, so an answer recorded only here would be reverted to open on the
 	// next pass — writing both sources means the answer survives either path.
 	recordAnswerInMarkdown(dest, q.key, answer);
+}
+
+/**
+ * Close a question by taking it into a discussion session.
+ *
+ * Deliberately a DIFFERENT state from `answered`: an answered question is a
+ * decision the job acts on (an approved option can post a real APPROVE), while
+ * taking a question into a session means the human is handling it themselves
+ * with more involvement. So this writes `discussing`, which every producer
+ * treats as "ask nothing, do nothing" — and, critically, which `approve.py`
+ * must never read as authorisation.
+ */
+export function markDiscussing(q: Question): void {
+	const dest = q.file ?? path.join(ensureDir(), `${q.key}.json`);
+	const { source: _s, file: _f, ...clean } = q;
+	const rec = {
+		...clean,
+		state: "discussing" as QuestionState,
+		discussingAt: Date.now(),
+	};
+	delete (rec as Record<string, unknown>).answer;
+	delete (rec as Record<string, unknown>).answeredAt;
+	const tmp = `${dest}.tmp`;
+	fs.writeFileSync(tmp, JSON.stringify(rec, null, 1) + "\n");
+	fs.renameSync(tmp, dest);
+	// The jira producer treats `questions.md` as authoritative for what is still
+	// being waited on, so leaving that block OPEN would keep the question in the
+	// run's own view (and its count) even though the record is closed -- it would
+	// ask, and wait, again. Marking the block is what makes the markdown honest.
+	recordDiscussingInMarkdown(dest, q.key);
+}
+
+/**
+ * Mark this key's block in the markdown queue as DISCUSSING, so a producer that
+ * reads the markdown stops treating it as an open question.
+ */
+function recordDiscussingInMarkdown(recordPath: string, key: string): void {
+	try {
+		const md = path.join(path.dirname(path.dirname(recordPath)), "questions.md");
+		if (!fs.existsSync(md)) return;
+		const text = fs.readFileSync(md, "utf-8");
+		const head = `## ${key} `;
+		const start = text.indexOf(head);
+		if (start < 0) return;
+		const next = text.indexOf("\n## ", start + head.length);
+		const end = next < 0 ? text.length : next;
+		const block = text.slice(start, end);
+		const updated = /^\*\*Status:\*\*/m.test(block)
+			? block.replace(/^\*\*Status:\*\*.*$/m, "**Status:** DISCUSSING")
+			: block;
+		if (updated === block) return;
+		const tmp = `${md}.tmp`;
+		fs.writeFileSync(tmp, text.slice(0, start) + updated + text.slice(end));
+		fs.renameSync(tmp, md);
+	} catch {
+		// Never fail a discussion because the markdown mirror could not be written:
+		// the JSON record is the machine contract and is already closed.
+	}
 }
 
 /**
@@ -266,9 +336,14 @@ export function discussionSeed(q: Question, width = 76): string {
 	}
 	out.push("");
 	out.push(
-		`When we settle it, record my decision with the answer_question tool ` +
-			`(source "${q.source ?? "jira"}", key "${q.key}") so the job that asked ` +
-			`gets it, instead of me re-entering it in the list.`,
+		`I have taken this question out of the inbox to work through it with you, ` +
+			`so the job that asked it has already been told to stand down.`,
+	);
+	out.push("");
+	out.push(
+		`When we settle it, record the decision with the answer_question tool ` +
+			`(source "${q.source ?? "jira"}", key "${q.key}") so it is on the record ` +
+			`even though nothing is waiting on it.`,
 	);
 	return out.join("\n");
 }
@@ -340,6 +415,26 @@ export function discussionByKey(
 	if (!q) return undefined;
 	if (q.state !== "open") return undefined;
 	return { question: q, seed: discussionSeed(q) };
+}
+
+/**
+ * Claim a question for a discussion session by (source, key): returns the record
+ * and its seed, and CLOSES the question as `discussing` so the job that asked
+ * stops waiting on it.
+ *
+ * One call rather than "look it up, then mark it" so a front end cannot spawn
+ * the session without closing the question — that split is exactly how a
+ * question would get discussed twice, or stay pending forever while a human
+ * thinks it is handled.
+ */
+export function takeForDiscussion(
+	source: string,
+	key: string,
+): { question: Question; seed: string } | undefined {
+	const found = discussionByKey(source, key);
+	if (!found) return undefined;
+	markDiscussing(found.question);
+	return found;
 }
 
 export function answerByKey(

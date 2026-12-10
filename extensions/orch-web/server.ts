@@ -94,7 +94,7 @@ import {
 } from "../../lib/session-title-model.ts";
 import {
 	answerByKey,
-	discussionByKey,
+	takeForDiscussion,
 	readQuestions,
 	type Question,
 } from "../../lib/questions.ts";
@@ -2250,7 +2250,10 @@ async function handle(
 				cwd?: string;
 			};
 			if (!source || !key) throw new Error("source and key are required");
-			const found = discussionByKey(source, key);
+			// Claim AND close in one step: a discussed question is complete, because
+			// the human chose to handle it with more involvement, so the job that
+			// asked must take no action on it.
+			const found = takeForDiscussion(source, key);
 			if (!found) throw new Error("that question is not waiting on an answer");
 			const dir = cwd?.trim() || process.cwd();
 			if (!fs.existsSync(dir)) throw new Error(`no such directory: ${dir}`);

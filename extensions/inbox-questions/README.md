@@ -39,11 +39,24 @@ its tradeoff, and the unattended recommendation), titled `❓ <key>: <title>`, a
 closes the list. The agent shows up in the inbox like any other, so you keep
 talking there.
 
+**Discussing closes the question.** Taking a question into a session is itself a
+decision about it: you are handling it yourself, with more involvement than a
+one-word answer. So `s` immediately marks the record `discussing` and marks its
+`questions.md` block `**Status:** DISCUSSING`. Every producer treats that as
+*stand down* — `ask.py answered` skips it, `approve.py` refuses it outright,
+`poll.py` never kicks a run for it, `questions.py discussing` names it so the
+run prompt can say "take no action", and `inbox_sync.py` will not rebuild it as
+open. The row shows `⋯` and stays in the list for the retention window.
+
+It is deliberately **not** `answered`: an answered approve question authorises a
+real, public, unretractable APPROVE, and discussing a question is not a
+sign-off. Keeping the states distinct is what makes "take no action" safe to
+guarantee.
+
 The seed also names the `answer_question` tool, which this extension registers.
-When the two of you settle the decision, the agent calls
-`answer_question({source, key, answer})` and the record is marked answered in the
-directory of the job that asked (plus the `questions.md` mirror) — the same
-write the list does, so the loop closes without re-typing anything.
+When the two of you settle it, the agent calls
+`answer_question({source, key, answer})`, so the outcome is on the record even
+though nothing was waiting on it.
 
 A background agent rather than a foreground session is deliberate: in
 orchestrator mode `ctx.newSession` lands on a blank home session and the inbox
@@ -179,7 +192,7 @@ node --experimental-transform-types --test extensions/inbox-questions/questions.
 node --experimental-transform-types --test extensions/inbox-questions/*.test.ts
 ```
 
-78 tests across nine files (plus 2 sync tests that skip unless `INBOX_SYNC`
+83 tests across nine files (plus 2 sync tests that skip unless `INBOX_SYNC`
 is set to a checkout of `inbox_sync.py`):
 
 - `questions.test.ts` — storage: empty/missing dir, sort order, retention expiry,
