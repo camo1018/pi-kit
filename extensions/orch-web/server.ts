@@ -1318,6 +1318,23 @@ export function questionChoices(): {
 	};
 }
 
+/**
+ * Why an answer from the phone must be refused, or `undefined` to accept it.
+ *
+ * `answerByKey` returns a closed record UNCHANGED rather than writing it, so a
+ * returned record is not proof of a write: the state has to be checked. A
+ * `discussing` record is closed (the question moved into a session and the job
+ * that asked stood down), so answering it is not a decision anyone is waiting
+ * on.
+ */
+export function answerRefusal(q: Question, text: string): string | undefined {
+	if (q.state === "answered" && q.answer === text) return undefined;
+	if (q.state === "discussing")
+		return "that question was taken into a discussion session and is closed";
+	if (q.state === "answered") return "that question is already answered";
+	return "that question could not be answered";
+}
+
 export function mentionChoices(opts: {
 	/** Session doing the mentioning: excluded, and its group is the default scope. */
 	from?: string;
@@ -2257,10 +2274,10 @@ async function handle(
 			if (!found) throw new Error("that question is not waiting on an answer");
 			const dir = cwd?.trim() || process.cwd();
 			if (!fs.existsSync(dir)) throw new Error(`no such directory: ${dir}`);
-			// The same background-agent path `s` takes in the TUI's list
+			// The same background-agent path `s` takes in the terminal's list
 			// (extensions/inbox-questions/index.ts): the caller gets the id back and
-			// opens it, and the child records the decision itself with
-			// `answer_question`, so the question closes on the producer's side.
+			// opens it. `takeForDiscussion` already closed the record as `discussing`,
+			// so the job that asked stands down and the discussion itself lives here.
 			const agent = spawnAgent({
 				prompt: found.seed,
 				cwd: dir,
@@ -2280,6 +2297,8 @@ async function handle(
 			if (!text) throw new Error("an answer is required");
 			const q = answerByKey(source, key, text);
 			if (!q) throw new Error("that question is no longer waiting");
+			const refusal = answerRefusal(q, text);
+			if (refusal) throw new Error(refusal);
 			say("question-answered", { source, key });
 			return sendJson(res, 200, { ok: true, state: q.state });
 		}

@@ -25,7 +25,7 @@ process.env.SELF_AUTOPILOT_STATE = self;
 // default) is what keeps a live pr-review question out of these counts.
 process.env.PR_AUTOPILOT_STATE = path.join(home, "pr-absent");
 
-const { questionChoices } = await import("./server.ts");
+const { answerRefusal, questionChoices } = await import("./server.ts");
 const { answerByKey, discussionByKey, discussionSeed, takeForDiscussion } = await import(
 	"../../lib/questions.ts",
 );
@@ -146,11 +146,12 @@ test("a discuss lookup resolves the question the phone asked about", () => {
 	const found = discussionByKey("jira", "PROJ-9");
 	assert.ok(found, "an open question must be discussable");
 	assert.equal(found.question.key, "PROJ-9");
-	// The whole seed, not just the prompt string: the child records the decision
-	// itself with `answer_question`, so it has to be told the exact source+key.
-	assert.match(found.seed, /answer_question/);
-	assert.match(found.seed, /source "jira"/);
-	assert.match(found.seed, /key "PROJ-9"/);
+	// The phone and the terminal send the same seed, and that seed must NOT tell
+	// the session to write the decision back: the record closes as `discussing`
+	// and is deleted on the retention timer, so a writeback reports success into a
+	// file nothing reads.
+	assert.doesNotMatch(found.seed, /answer_question/);
+	assert.match(found.seed, /Key: PROJ-9 \(source: jira\)/, "still identifies the question");
 });
 
 test("the seed the phone starts is byte-identical to the TUI's", () => {
@@ -224,4 +225,36 @@ test("a discuss lookup is scoped to its producer, like answering is", () => {
 	// start a session about a different job's question.
 	assert.equal(discussionByKey("self", "PROJ-9"), undefined);
 	assert.equal(discussionByKey("jira", "no-such-key"), undefined);
+});
+
+// ── the phone's answer route must not report a write it did not make ────────
+
+test("the phone refuses to answer a discussing question", () => {
+	// Taking a question into a session closes it, so the job that asked decided
+	// nothing and is waiting on nothing. `answerByKey` hands back the unchanged
+	// record, which used to look like success from the phone.
+	const closed = { key: "PROJ-13", state: "discussing", discussingAt: Date.now() } as any;
+	assert.match(String(answerRefusal(closed, "A")), /discussion session and is closed/);
+});
+
+test("the phone accepts a real answer and rejects a stale one", () => {
+	assert.equal(
+		answerRefusal({ key: "PROJ-14", state: "answered", answer: "A" } as any, "A"),
+		undefined,
+		"a write that actually landed is accepted",
+	);
+	assert.match(
+		String(answerRefusal({ key: "PROJ-15", state: "answered", answer: "A" } as any, "B")),
+		/already answered/,
+		"an answer that did not land is refused",
+	);
+});
+
+test("an answer written from the phone flips an open record and the route accepts it", () => {
+	writeQ(jira, "PROJ-16.json", { ...base, key: "PROJ-16" });
+	const after = answerByKey("jira", "PROJ-16", "A");
+	assert.equal(answerRefusal(after!, "A"), undefined);
+	const rec = JSON.parse(fs.readFileSync(path.join(jira, "questions", "PROJ-16.json"), "utf-8"));
+	assert.equal(rec.state, "answered");
+	assert.equal(rec.answer, "A");
 });

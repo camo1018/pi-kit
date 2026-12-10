@@ -136,6 +136,24 @@ export default function (pi: ExtensionAPI) {
 					content: [{ type: "text", text: `answer_question: ${q.key} is already answered (${q.answer ?? ""}).` }],
 					details: { error: "already-answered", key: q.key, answer: q.answer },
 				};
+			// A discussed question is CLOSED: `s` ended it, and the record is deleted on
+			// the retention timer. Refuse rather than fall through to `answerByKey`,
+			// which returns early on anything but `open` -- that used to report
+			// "Answered ..." while writing nothing at all.
+			if (q.state === "discussing")
+				return {
+					content: [
+						{
+							type: "text",
+							text:
+								`answer_question: ${q.key} was taken into a discussion session, so its ` +
+								`record is closed and nothing is waiting on a decision. If the decision ` +
+								`needs to be on the record, put it where it has a reader (the ticket or ` +
+								`the PR), not in the question file.`,
+						},
+					],
+					details: { error: "discussing", key: q.key, source: params.source },
+				};
 			answerByKey(params.source, params.key, answer);
 			return {
 				content: [{ type: "text", text: `Answered ${q.key}: ${answer}` }],

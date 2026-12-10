@@ -277,15 +277,22 @@ session…** starts a background session about that one question and opens it, t
 same thing `s` does in the TUI's `/questions` list (`POST /api/questions/discuss`).
 The first message is the whole question — decision, why, context, every option
 with its trade-off, and the unattended recommendation — unclipped, plus the
-exact `source` and `key`, because the session finishes the job itself: once you
-settle it, the agent records the decision with the `answer_question` tool and the
-record flips to ✓ exactly as an answer from the card would.
+exact `source` and `key`. Starting the session is itself the decision to handle
+the question there, so the record closes as `discussing` at that moment and the
+job that asked stands down: it decides nothing, logs nothing, and does not
+re-ask. The discussion — and any record of what you settled on — belongs to the
+session you are now in.
+
+`discussing` is deliberately not `answered`. An answered approval question
+authorises a real, public, unretractable APPROVE, and taking a question into a
+session is not a sign-off; `approve.py` refuses `discussing` for exactly that
+reason. Nothing reads a closed record's answer either, and the record is deleted
+on the retention timer, so there is nothing to write back.
 
 Both front ends build that first message from **one** function
 (`discussionSeed()` in `lib/questions.ts`). Keeping the seed in the shared store
 rather than in each front end is deliberate: a seed that drifted would quietly
-change what the agent is told, and the tool call it is instructed to make is the
-only thing that closes the loop.
+change what the agent is told.
 
 An already-answered question offers no such button, and the route refuses one —
 there is nothing left to discuss, and spawning a session is a side effect that

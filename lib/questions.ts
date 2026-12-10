@@ -339,12 +339,12 @@ export function discussionSeed(q: Question, width = 76): string {
 		`I have taken this question out of the inbox to work through it with you, ` +
 			`so the job that asked it has already been told to stand down.`,
 	);
-	out.push("");
-	out.push(
-		`When we settle it, record the decision with the answer_question tool ` +
-			`(source "${q.source ?? "jira"}", key "${q.key}") so it is on the record ` +
-			`even though nothing is waiting on it.`,
-	);
+	// Deliberately no "record the decision with answer_question" here. The
+	// record closed as `discussing` when this session started, and a closed
+	// record is deleted on the retention timer, so writing to it would put the
+	// decision in a file nothing reads -- and would look like it had been
+	// recorded. If the decision needs to outlive the session it belongs where it
+	// has a reader (the ticket, the PR), not in the question file.
 	return out.join("\n");
 }
 
@@ -446,6 +446,14 @@ export function answerByKey(
 		(x) => x.key === key && x.source === source,
 	);
 	if (!q) return undefined;
+	// Only an `open` question can be answered. Everything else is already closed:
+	// `answered` is a decision already made, and `discussing` was taken into a
+	// session and is deleted on the retention timer.
+	//
+	// This returns the record UNCHANGED for those, which made every caller believe
+	// it had succeeded: the tool said "Answered ..." and the phone said ok, while
+	// nothing was written. Callers must therefore check the state they get back --
+	// a successful answer is the only thing that lands on `answered`.
 	if (q.state !== "open") return q;
 	writeAnswer(q, answer);
 	return { ...q, state: "answered", answer, answeredAt: Date.now() };

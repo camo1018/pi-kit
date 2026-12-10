@@ -1,8 +1,11 @@
-// `s` in the question list starts a session about the question, and that
-// session records the decision with `answer_question`. Three things must hold:
+// `s` in the question list starts a session about the question, and that CLOSES
+// the record as `discussing`. Three things must hold:
 //   1. the seed carries the WHOLE question (the point of leaving the list is
-//      not having to re-explain it), including the exact source/key the tool needs;
-//   2. the tool writes to the record's OWN directory, not the jira default;
+//      not having to re-explain it), including its source/key so the record can
+//      be named;
+//   2. the seed must NOT tell the session to write the decision back: the record
+//      is closed and deleted on the retention timer, so a writeback would report
+//      success into a file nothing reads;
 //   3. `s` on the screen produces a discuss action and no answer.
 import "./test-guard.ts";
 import assert from "node:assert/strict";
@@ -86,11 +89,15 @@ test("the discuss seed carries the whole question, unclipped", () => {
 	assert.match(seed, /A, because it is inert/, "and the unattended recommendation");
 });
 
-test("the seed names the tool and both arguments the agent must pass", () => {
+test("the seed does NOT tell the session to write the decision back", () => {
+	// The record closed as `discussing` when the session started, and a closed
+	// record is deleted on the retention timer. Instructing the session to call
+	// answer_question promised a record that cannot exist, and following it
+	// reported "Answered ..." while writing nothing.
 	const seed = discussionSeed(question());
-	assert.match(seed, /answer_question/);
-	assert.match(seed, /source "pr"/);
-	assert.match(seed, /key "TICKET-42"/);
+	assert.doesNotMatch(seed, /answer_question/);
+	assert.doesNotMatch(seed, /record my decision/);
+	assert.match(seed, /stood down|stand down/, "still says the job is off it");
 });
 
 test("a question with no options still seeds a usable prompt", () => {
@@ -126,6 +133,72 @@ test("s does nothing on an already-answered question from the full view", async 
 	s.input("q"); // back to the list
 	s.input("q"); // and out
 	assert.equal(await s.result, undefined);
+});
+
+test("taking a question into a session closes it as `discussing`", async () => {
+	// The record must stop being `open` the moment the session starts, so the job
+	// that asked stands down instead of acting on a question the human has picked
+	// up himself. It must also NOT become `answered`: an answered approve question
+	// authorises a real public APPROVE.
+	const home = mkdtempSync(join(tmpdir(), "pi-question-discuss-"));
+	const qdir = join(home, "jira", "questions");
+	mkdirSync(qdir, { recursive: true });
+	writeFileSync(join(qdir, "TICKET-77.json"), JSON.stringify({
+		...question(),
+		key: "TICKET-77",
+		source: undefined,
+		state: "open",
+	}, null, 1));
+	const prev = process.env.JIRA_AUTOPILOT_STATE;
+	const prevSelf = process.env.SELF_AUTOPILOT_STATE;
+	const prevPr = process.env.PR_AUTOPILOT_STATE;
+	process.env.JIRA_AUTOPILOT_STATE = join(home, "jira");
+	process.env.PR_AUTOPILOT_STATE = join(home, "pr-absent");
+	process.env.SELF_AUTOPILOT_STATE = join(home, "self-absent");
+	try {
+		const iso = await import("./index.ts");
+		const items = iso.readQuestions().filter((q) => q.key === "TICKET-77");
+		assert.equal(items.length, 1, "precondition: the question is open");
+		let discussed: any;
+		const ctx = {
+			hasUI: true,
+			cwd: tmpdir(),
+			ui: {
+				custom: (factory: any) => {
+					let finish: (v: unknown) => void = () => {};
+					const result = new Promise<any>((r) => (finish = r));
+					const comp = factory(
+						{ terminal: { rows: 30 }, requestRender: () => {} },
+						theme,
+						{},
+						(v: unknown) => finish(v),
+					);
+					comp.handleInput("s");
+					return result;
+				},
+				notify: () => {},
+				setStatus: () => {},
+			},
+		} as any;
+		void iso.showQuestions(ctx, items, (q: any) => {
+			discussed = q;
+		});
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(discussed?.key, "TICKET-77", "the session was started");
+
+		const rec = JSON.parse(readFileSync(join(qdir, "TICKET-77.json"), "utf-8"));
+		assert.equal(rec.state, "discussing", "closed, so the job takes no action");
+		assert.ok(rec.discussingAt, "stamped for the retention sweep");
+		assert.equal(rec.answer, undefined, "and no answer was invented");
+		assert.equal(iso.openCount(), 0, "no longer counted as awaiting");
+	} finally {
+		if (prev === undefined) delete process.env.JIRA_AUTOPILOT_STATE;
+		else process.env.JIRA_AUTOPILOT_STATE = prev;
+		if (prevPr === undefined) delete process.env.PR_AUTOPILOT_STATE;
+		else process.env.PR_AUTOPILOT_STATE = prevPr;
+		if (prevSelf === undefined) delete process.env.SELF_AUTOPILOT_STATE;
+		else process.env.SELF_AUTOPILOT_STATE = prevSelf;
+	}
 });
 
 test("s does nothing on an already-answered question", async () => {
@@ -219,4 +292,38 @@ test("answer_question refuses an empty answer", async () => {
 	const res = await tool.execute("t3", { source: "pr", key: "TICKET-42", answer: "   " });
 	assert.equal(res.details.error, "empty-answer");
 	assert.equal(existsSync("/dev/null"), true, "no record was written for it");
+});
+
+test("answer_question refuses a DISCUSSING record instead of falsely reporting success", async () => {
+	// The record `s` leaves behind is closed and expires on the retention timer.
+	// answer_question used to fall through to answerByKey, which returns early on
+	// anything but `open` -- so it said "Answered ..." and wrote nothing. A caller
+	// had no way to tell that from a real write.
+	const home = mkdtempSync(join(tmpdir(), "pi-discuss-closed-"));
+	const prDir = join(home, "questions");
+	mkdirSync(prDir, { recursive: true });
+	writeFileSync(
+		join(prDir, "TICKET-88.json"),
+		JSON.stringify({
+			...question(),
+			key: "TICKET-88",
+			file: undefined,
+			state: "discussing",
+			discussingAt: Date.now(),
+		}),
+	);
+	const old = process.env.PR_AUTOPILOT_STATE;
+	process.env.PR_AUTOPILOT_STATE = home;
+	try {
+		const tool = await answerTool();
+		const res = await tool.execute("t4", { source: "pr", key: "TICKET-88", answer: "A" });
+		assert.equal(res.details.error, "discussing", "must refuse, not claim success");
+		assert.doesNotMatch(res.content[0].text, /^Answered /, "must not say it answered");
+		const rec = JSON.parse(readFileSync(join(prDir, "TICKET-88.json"), "utf-8"));
+		assert.equal(rec.state, "discussing", "the closed record is untouched");
+		assert.equal(rec.answer, undefined, "and no answer was invented");
+	} finally {
+		if (old === undefined) delete process.env.PR_AUTOPILOT_STATE;
+		else process.env.PR_AUTOPILOT_STATE = old;
+	}
 });

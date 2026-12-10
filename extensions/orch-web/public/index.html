@@ -788,8 +788,8 @@
     }
     // The phone's `s`: argue the question in a session of its own instead of
     // picking from the list. Same seed and same background agent the TUI
-    // starts (`POST /api/questions/discuss`), so the session can close the
-    // question itself with `answer_question`.
+    // starts (`POST /api/questions/discuss`); starting it closes the record as
+    // `discussing`, so the discussion lives in that session, not here.
     const talk = el("button", "qdiscuss", "Talk it through in a session…");
     talk.onclick = () => discussQuestion(q, talk);
     card.append(talk);
