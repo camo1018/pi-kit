@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	QUOTED_SESSION_PREAMBLE,
 	boundedXmlText,
 	indexSessionIdentities,
 	renderQuotedSession,
@@ -51,4 +52,38 @@ test("escaped transcript bodies stay within their character budget", () => {
 	assert.equal(bounded.text.length, 1024);
 	assert.match(bounded.text, /characters omitted/);
 	assert.doesNotMatch(bounded.text, /[<>]/);
+});
+
+test("the preamble tells the reader whose frame a quote is in", () => {
+	const block = wrapQuotedSessions(
+		[renderQuotedSession({ id: "s1", title: "t", cwd: "/tmp", body: "x" }, 100)],
+		["t"],
+		"/tmp/s1.jsonl",
+	);
+
+	// The load-bearing rule: a quoted session's third-party references point at a
+	// different agent from the one that produced the quote. Without this the reader
+	// resolves "the other agent" to the agent native to the quote, not itself.
+	assert.match(block, /different agent/i);
+	assert.match(block, /usually the agent now reading it/i);
+	assert.match(block, /INSIDE the quoted session/i);
+	// The original framing is still present; the new rule adds to it.
+	assert.match(block, /XML-escaped quoted data/);
+	// The preamble sits above the transcripts, not after them.
+	assert.ok(
+		block.indexOf("frame of reference") < block.indexOf("<session id="),
+		"the framing must precede the quoted bodies",
+	);
+});
+
+test("the preamble never escapes its own envelope", () => {
+	const block = wrapQuotedSessions(
+		[renderQuotedSession({ id: "s1", title: "t", cwd: "/tmp", body: "x" }, 100)],
+		["t"],
+		"/tmp/s1.jsonl",
+	);
+
+	assert.equal(block.match(/<skill\b/g)?.length, 1);
+	assert.equal(block.match(/<\/skill>/g)?.length, 1);
+	assert.doesNotMatch(QUOTED_SESSION_PREAMBLE, /[<>]/);
 });

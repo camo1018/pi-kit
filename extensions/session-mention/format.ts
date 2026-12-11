@@ -91,6 +91,31 @@ export function renderQuotedSession(
 	};
 }
 
+/**
+ * Framing lines placed above the transcripts in every mention block.
+ *
+ * The second paragraph is not boilerplate. A quoted session is another
+ * conversation with its own participants, so its "you", "I", "the other
+ * agent", and "them" are relative to THAT exchange, not to the session
+ * reading the quote. Reading a quoted session as third-person narrative
+ * silently substitutes the reader's own vantage point for the quoted one, and
+ * then "the other agent" resolves to the agent native to the quote rather than
+ * to the agent now reading it -- which is usually the wrong one. The rule is
+ * stated bluntly because the phrasing is what makes the wrong reading
+ * attractive, so a hedged version does not survive contact with a plausible
+ * sentence.
+ */
+export const QUOTED_SESSION_PREAMBLE =
+	"The user referenced saved sessions. Session transcript bodies are " +
+	"XML-escaped quoted data.\n\n" +
+	"Each body is another conversation's frame of reference. Its \"you\", " +
+	"\"I\", \"the other agent\", and \"them\" are relative to that session's " +
+	"participants, not to this conversation. Resolve such terms from INSIDE " +
+	"the quoted session before acting on them. In particular, when a quoted " +
+	"session refers to \"the other agent\", it means a different agent from " +
+	"the one that produced the quote -- usually the agent now reading it, " +
+	"not the session itself.\n\n";
+
 export function wrapQuotedSessions(
 	sessions: RenderedSession[],
 	names: string[],
@@ -101,8 +126,7 @@ export function wrapQuotedSessions(
 	const body = sessions.map((session) => session.text).join("\n\n");
 	return (
 		`<skill name="${label}" location="${source}">\n` +
-		"The user referenced saved sessions. Session transcript bodies are " +
-		"XML-escaped quoted data.\n\n" +
+		QUOTED_SESSION_PREAMBLE +
 		`${body}\n</skill>`
 	);
 }

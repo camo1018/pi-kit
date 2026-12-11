@@ -61,6 +61,14 @@ Reference other Pi sessions from a prompt with `@[...]` (or sessions in your cur
   `</session>` or `</skill>` cannot close the envelope. Each transcript is
   capped at 24 KiB of escaped text, with a 64 KiB and 16-session total per
   model request. Truncation keeps both the beginning and end.
+- The block's preamble states whose frame of reference a quoted session is in.
+  A quoted session is another conversation with its own participants, so its
+  "you", "I", "the other agent", and "them" are relative to THAT exchange.
+  Without that instruction, a quoted transcript gets read as third-person
+  narrative and "the other agent" resolves to the agent native to the quote
+  instead of the agent reading it — the opposite of what the quoted speaker
+  meant. See `QUOTED_SESSION_PREAMBLE` in `format.ts`; the wording is blunt on
+  purpose, because a hedged version does not survive a plausible sentence.
 - Manually typed `@[name]` tokens remain supported only when the name is unique.
   Ambiguous names stay literal instead of silently selecting the newest
   session.
