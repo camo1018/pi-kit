@@ -161,7 +161,8 @@ export function ensureDir(): string {
 
 /**
  * Keys the producer's markdown queue marks `**Status:** DISCUSSING`, with the
- * block title, keyed by key.
+ * block title and the time the discussion was claimed (0 when the block predates
+ * the `**Discussed at:**` line), keyed by key.
  *
  * WHY THE MARKDOWN IS READ AT ALL
  * -------------------------------
@@ -176,9 +177,19 @@ export function ensureDir(): string {
  *
  * Reading the mark here is what makes the fix stick: the discussion outlives the
  * record, so it cannot be resurrected by a rebuild OR by an expiry.
+ *
+ * The TIME matters as much as the mark. A closed row has to age out or it is not
+ * closed in any useful sense -- a discussion with no timestamp can never be swept,
+ * so it sat in the list for ever while answered rows expired normally.
  */
-export function markdownDiscussedKeys(dir: string): Map<string, string> {
-	const out = new Map<string, string>();
+export interface DiscussedMark {
+	title: string;
+	/** Epoch ms the discussion was claimed, or 0 when the block carries no stamp. */
+	at: number;
+}
+
+export function markdownDiscussedKeys(dir: string): Map<string, DiscussedMark> {
+	const out = new Map<string, DiscussedMark>();
 	// `questions.md` sits one dir up from `…/questions/`, beside the records. Only
 	// the jira producer keeps one; the others have no markdown queue at all.
 	const md = path.join(path.dirname(dir), "questions.md");
@@ -204,7 +215,12 @@ export function markdownDiscussedKeys(dir: string): Map<string, string> {
 			.slice(block.indexOf(" ") + 1, block.indexOf("\n"))
 			.replace(/^\S+\s*—\s*/, "")
 			.trim();
-		out.set(key, title);
+		// No stamp (an older block, or hand-edited markdown) is 0, meaning "age
+		// unknown". Such a row is treated as old enough to retire rather than
+		// living for ever -- see the caller.
+		const stamp = /^\*\*Discussed at:\*\*\s*(.+)$/m.exec(block)?.[1]?.trim();
+		const at = stamp ? Date.parse(stamp) : 0;
+		out.set(key, { title, at: Number.isFinite(at) ? at : 0 });
 	}
 	return out;
 }
@@ -240,9 +256,23 @@ export function readQuestions(): Question[] {
 				// is what the producer acts on, so honouring only the JSON here is how a
 				// discussed question got resurrected. `answered` outranks the mark -- a
 				// real decision outlives a session someone also opened.
-				if (q.state === "open" && discussed.has(q.key)) {
+				const mark = discussed.get(q.key);
+				if (q.state === "open" && mark) {
 					q.state = "discussing";
-					q.discussingAt = undefined;
+					q.discussingAt = mark.at || undefined;
+				}
+				// A `discussing` record the producer rebuilt has no `discussingAt` of its
+				// own (it derived the state from a status line). Take the age from the
+				// mark, or the row can never be swept and lives for ever.
+				//
+				// When NEITHER the record nor the mark carries a time, the row is
+				// treated as long expired rather than as brand new. The two ways to get
+				// here are both old: a record written before this fix, and a block whose
+				// markdown predates the `**Discussed at:**` line. Treating "no age" as
+				// "fresh" is what made the row immortal in the first place.
+				if (q.state === "discussing" && !q.discussingAt) {
+					if (mark?.at) q.discussingAt = mark.at;
+					else continue;
 				}
 				// Only "open" belongs in the open list. "answered" and "discussing"
 				// stay briefly so the row flips to ✓/⋯ before expiring; "resolved" is the
@@ -276,19 +306,23 @@ export function readQuestions(): Question[] {
 				// unreadable/partial record — skip rather than break the list
 			}
 		}
-		// Marked DISCUSSING with no record on disk (the record expired). No
-		// `discussingAt`, so the retention sweep cannot delete what is not there;
-		// the row lives exactly as long as the markdown mark does.
-		for (const [key, title] of discussed) {
+		// Marked DISCUSSING with no record on disk (the record expired). Synthesise
+		// the row so it stays visible as closed, and apply the SAME retention test:
+		// a closed row must be able to age out, or "closed" is meaningless. A block
+		// with no stamp is an OLD block (the stamp is written at `s` time), so it
+		// retires immediately rather than living for ever.
+		for (const [key, mark] of discussed) {
 			if (seen.has(key)) continue;
+			if (!mark.at || now - mark.at > retention) continue;
 			out.push({
 				key,
-				title,
+				title: mark.title,
 				asked: "",
 				decision: "",
 				context: "",
 				options: [],
 				state: "discussing",
+				discussingAt: mark.at,
 				source: src.id,
 				file: path.join(src.dir, `${key}.json`),
 			});
@@ -380,9 +414,21 @@ function recordDiscussingInMarkdown(recordPath: string, key: string): void {
 		const next = text.indexOf("\n## ", start + head.length);
 		const end = next < 0 ? text.length : next;
 		const block = text.slice(start, end);
-		const updated = /^\*\*Status:\*\*/m.test(block)
+		const stamp = new Date().toISOString();
+		const marked = /^\*\*Status:\*\*/m.test(block)
 			? block.replace(/^\*\*Status:\*\*.*$/m, "**Status:** DISCUSSING")
 			: block;
+		// Stamp WHEN, in the markdown, because that is the durable half: the JSON
+		// record is deleted once it ages out, and the producer rebuilds from this
+		// block. Without a persisted time the rebuild has nothing to age the row
+		// by and the question becomes immortal -- the row sits in the list forever
+		// while answered questions expire normally.
+		const updated = /^\*\*Discussed at:\*\*/m.test(marked)
+			? marked.replace(/^\*\*Discussed at:\*\*.*$/m, `**Discussed at:** ${stamp}`)
+			: marked.replace(
+					/^(\*\*Status:\*\*.*)$/m,
+					`$1\n**Discussed at:** ${stamp}`,
+				);
 		if (updated === block) return;
 		const tmp = `${md}.tmp`;
 		fs.writeFileSync(tmp, text.slice(0, start) + updated + text.slice(end));

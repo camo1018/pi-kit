@@ -359,7 +359,7 @@ test("markdownDiscussedKeys reads only DISCUSSING blocks, scoped per block", () 
 	const got = markdownDiscussedKeys(join(home, "questions"));
 	assert.deepEqual([...got.keys()], ["TICKET-1"],
 		"only the DISCUSSING block, and the mark must not leak to the next key");
-	assert.equal(got.get("TICKET-1"), "discussed one", "the title is recovered for the row");
+	assert.equal(got.get("TICKET-1")?.title, "discussed one", "the title is recovered for the row");
 });
 
 test("a DISCUSSING mark with no record at all is still CLOSED, not open", () => {
@@ -371,6 +371,7 @@ test("a DISCUSSING mark with no record at all is still CLOSED, not open", () => 
 
 ## TICKET-4159 — quota
 **Status:** DISCUSSING
+**Discussed at:** ${new Date().toISOString()}
 
 **Decision needed:** pick
 `);
@@ -392,6 +393,7 @@ test("an open record that the markdown marks DISCUSSING is read as closed", () =
 
 ## TICKET-77 — discussed
 **Status:** DISCUSSING
+**Discussed at:** ${new Date().toISOString()}
 
 **Decision needed:** pick
 `);
@@ -423,6 +425,74 @@ test("a real answer outranks the discussion mark", () => {
 	const q = readQuestions().find((x) => x.key === "TICKET-99");
 	assert.ok(q);
 	assert.equal(q.state, "answered");
+});
+
+test("a discussion ages out of the list exactly like an answer", () => {
+	// THE row that would not go away: a discussed question sat in the list because
+	// nothing ever aged it out. `answered` expired normally (it has `answeredAt`),
+	// while `discussing` had NO timestamp -- the producer rebuilt the state from a
+	// status line and never wrote a time, so the retention guard's `closedAt && ...`
+	// short-circuited and the row was immortal.
+	const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(); // 2h ago
+	rmSync(join(home, "questions"), { recursive: true, force: true });
+	mkdirSync(join(home, "questions"), { recursive: true });
+	writeMd(`# jira
+
+## TICKET-2670 — discussed long ago
+**Status:** DISCUSSING
+**Discussed at:** ${old}
+
+**Decision needed:** pick
+`);
+	// The record the producer rebuilt: state discussing, NO discussingAt.
+	writeQ("TICKET-2670.json", {
+		key: "TICKET-2670", title: "discussed long ago", asked: "1", decision: "pick",
+		context: "c", options: [], state: "discussing",
+	});
+	assert.deepEqual(
+		readQuestions().filter((q) => q.key === "TICKET-2670"),
+		[],
+		"an expired discussion must leave the list, or it is not closed at all",
+	);
+});
+
+test("a fresh discussion is still visible, then expires", () => {
+	// The other half: aging out must not mean "vanish immediately". A discussion
+	// taken a moment ago keeps its dim row for the retention window.
+	rmSync(join(home, "questions"), { recursive: true, force: true });
+	mkdirSync(join(home, "questions"), { recursive: true });
+	writeMd(`# jira
+
+## TICKET-1 — just discussed
+**Status:** DISCUSSING
+**Discussed at:** ${new Date().toISOString()}
+
+**Decision needed:** pick
+`);
+	const q = readQuestions().find((x) => x.key === "TICKET-1");
+	assert.ok(q, "a fresh discussion is listed as a closed row");
+	assert.equal(q.state, "discussing");
+	assert.equal(openCount(), 0);
+});
+
+test("an UNSTAMPED discussing mark does not become immortal", () => {
+	// Blocks written before the stamp existed carry no time. Refusing to sweep
+	// them is exactly the old forever-row bug, so they retire instead.
+	rmSync(join(home, "questions"), { recursive: true, force: true });
+	mkdirSync(join(home, "questions"), { recursive: true });
+	writeMd(`# jira
+
+## TICKET-OLD — no stamp
+**Status:** DISCUSSING
+
+**Decision needed:** pick
+`);
+	writeQ("TICKET-OLD.json", {
+		key: "TICKET-OLD", title: "no stamp", asked: "1", decision: "pick",
+		context: "c", options: [], state: "discussing",
+	});
+	assert.deepEqual(readQuestions().filter((q) => q.key === "TICKET-OLD"), [],
+		"an unstamped mark must not be kept alive for ever");
 });
 
 test("a resolved record is neither listed nor counted", () => {
