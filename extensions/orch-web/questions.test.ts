@@ -151,6 +151,7 @@ test("a discuss lookup resolves the question the phone asked about", () => {
 	// and is deleted on the retention timer, so a writeback reports success into a
 	// file nothing reads.
 	assert.doesNotMatch(found.seed, /answer_question/);
+	assert.match(found.seed, /Do not write anything back/, "says not to write back");
 	assert.match(found.seed, /Key: PROJ-9 \(source: jira\)/, "still identifies the question");
 });
 

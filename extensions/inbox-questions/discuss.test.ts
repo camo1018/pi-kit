@@ -98,6 +98,11 @@ test("the seed does NOT tell the session to write the decision back", () => {
 	assert.doesNotMatch(seed, /answer_question/);
 	assert.doesNotMatch(seed, /record my decision/);
 	assert.match(seed, /stood down|stand down/, "still says the job is off it");
+	// "the job stood down" alone reads as an FYI. The seed must also tell the
+	// session NOT to write back, or a model that wants to be helpful invents the
+	// writeback the silence was meant to rule out.
+	assert.match(seed, /Do not write anything back/, "says not to write back");
+	assert.match(seed, /ticket or the PR/, "and where a durable decision goes");
 });
 
 test("a question with no options still seeds a usable prompt", () => {
@@ -292,6 +297,27 @@ test("answer_question refuses an empty answer", async () => {
 	const res = await tool.execute("t3", { source: "pr", key: "TICKET-42", answer: "   " });
 	assert.equal(res.details.error, "empty-answer");
 	assert.equal(existsSync("/dev/null"), true, "no record was written for it");
+});
+
+// The tool's promptGuidelines are what the MODEL sees, and they outrank the seed
+// text in practice. They used to name the one path that cannot work ("when a
+// session was started from a /questions question"), which is how a discuss
+// session ends up asking the user to record a decision nothing is waiting on.
+// No test covered them, so the seed fix could not catch the contradiction.
+test("answer_question's prompt guidance targets an OPEN question, not a discussed one", async () => {
+	const tool = await answerTool();
+	const guidance = [tool.description, ...(tool.promptGuidelines ?? [])].join("\n");
+	assert.match(guidance, /still open|still OPEN/i, "scoped to open questions");
+	assert.doesNotMatch(
+		guidance,
+		/session was started from/i,
+		"must not point at the closed discussion path",
+	);
+	assert.doesNotMatch(
+		guidance,
+		/\(both are in the discussion prom/i,
+		"the discussion prompt is where a CLOSED record lives",
+	);
 });
 
 test("answer_question refuses a DISCUSSING record instead of falsely reporting success", async () => {

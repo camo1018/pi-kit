@@ -520,12 +520,20 @@ export function discussionSeed(q: Question, width = 76): string {
 		`I have taken this question out of the inbox to work through it with you, ` +
 			`so the job that asked it has already been told to stand down.`,
 	);
-	// Deliberately no "record the decision with answer_question" here. The
-	// record closed as `discussing` when this session started, and a closed
-	// record is deleted on the retention timer, so writing to it would put the
-	// decision in a file nothing reads -- and would look like it had been
-	// recorded. If the decision needs to outlive the session it belongs where it
-	// has a reader (the ticket, the PR), not in the question file.
+	out.push("");
+	out.push(
+		`Do not write anything back to that question record -- it closed when this ` +
+			`session started, and nothing is waiting on it. A decision that needs to ` +
+			`outlive us belongs where it has a reader: the ticket or the PR.`,
+	);
+	// The paragraph above states the rule; this comment says why it is needed.
+	// A closed record is deleted on the retention timer, so a writeback puts the
+	// decision in a file nothing reads -- and reports success, which looks like it
+	// had been recorded. If the decision needs to outlive the session it belongs
+	// where it has a reader (the ticket, the PR). Silence alone was not enough:
+	// the answer_question promptGuidelines used to invite the writeback, and a
+	// discuss session would ask the user to record a decision nothing was
+	// waiting on.
 	return out.join("\n");
 }
 

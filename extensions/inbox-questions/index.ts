@@ -99,13 +99,17 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "answer_question",
 		label: "Answer Question",
+		// Scope both strings to a question that is still OPEN. A question taken into
+		// a discussion session is closed (`discussing`) and its record expires, so
+		// pointing this tool at that path is what produced the stale "did you want
+		// to record it?" ask. See the refusal below.
 		description:
-			"Record the user's decision on a question from the /questions list, so the unattended job " +
-			"that asked it can act. Use the question's exact source and key (both are in the discussion " +
-			"prompt). Pass the answer verbatim when the user chose an option id (e.g. \"A\"), or their own " +
-			"wording when they gave one.",
+			"Record the user's decision on a question that is still OPEN in the /questions " +
+			"list, so the unattended job that asked it can act. Use the question's exact " +
+			"source and key. Pass the answer verbatim when the user chose an option id " +
+			"(e.g. \"A\"), or their own wording when they gave one.",
 		promptGuidelines: [
-			"When a session was started from a /questions question, record the settled decision with answer_question rather than telling the user to type it into the list.",
+			"Use answer_question when the user settles a question that is still open in the /questions list. Do not call it for a question that was taken into a session: starting that session already closed the record, and nothing is waiting on it.",
 		],
 		parameters: Type.Object({
 			source: Type.String({
