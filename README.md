@@ -42,6 +42,27 @@ code blocks. `snippet-copy` is independent and provides `/cc` plus
   `~/.pi/agent/settings.json`, so `pi config` (interactive resource toggles)
   keeps working on top of it.
 
+**Skills** (in addition to `parallel` and `orchestrate` below, the Google
+Workspace skills use a `gdrive` MCP server via `pi-mcp-adapter`):
+
+| Skill | Notes |
+|---|---|
+| `parallel` / `orchestrate` | Worker delegation via `session-workers` (no MCP required) |
+| `google-drive` | `gdrive` MCP: search, read, and edit Docs/Sheets/Slides |
+| `google-doc-style` | Formatting and editing conventions used with `google-drive` |
+| `google-slides-diagram` | `gdrive` MCP: editable Slides diagrams; Doc embed only at supported targets |
+| `gdoc-comment-address` | Anchored feedback, verified edits, and `[ai]` replies via `gdrive` |
+
+When any Google Workspace skill is enabled, `install.sh` also installs
+`pi-mcp-adapter` if it is not already configured. Configure your `gdrive` MCP
+server in `~/.pi/agent/mcp-adapter.json`. To pick which skills to load (or skip
+the MCP skills entirely):
+
+```bash
+./install.sh --extensions all --skills parallel,orchestrate
+./install.sh --extensions all --skills none
+```
+
 ### What install.sh seeds
 
 | File | Effect |

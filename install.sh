@@ -15,11 +15,14 @@ ALL_EXTENSIONS=(final-answer-divider inbox group-memory plan-mode
 
 usage() {
 	cat <<'EOF'
-usage: ./install.sh [--extensions <list|all>] [--voice] [--no-config]
+usage: ./install.sh [--extensions <list|all>] [--skills <list|all|none>]
+                    [--voice] [--no-config]
 
   --extensions <list>  comma-separated extension names (see --list); or 'all'.
                        Without it, installs with every extension enabled.
-  --list               print extension names, one per line, and exit.
+  --skills <list>      comma-separated skill names (see --list), or 'all'/'none'.
+                       Without it, installs with every skill enabled.
+  --list               print extension and skill names, one per line, and exit.
   --no-config          skip seeding ~/.pi/agent config files.
   --voice              also install voice deps (sox, whisper-cpp, models).
 
@@ -28,13 +31,15 @@ entry, so `pi config` can still adjust it later. Run again to change your
 selection; every previously enabled extension is replaced by the new list.
 
 Examples:
-  ./install.sh                                  # everything
-  ./install.sh --extensions inbox,plan-mode     # pick and choose
-  ./install.sh --extensions all --voice         # everything + voice deps
+  ./install.sh                                      # everything
+  ./install.sh --extensions inbox,plan-mode         # pick and choose
+  ./install.sh --skills parallel,orchestrate        # skip MCP-backed skills
+  ./install.sh --extensions all --voice             # everything + voice deps
 EOF
 }
 
 SELECT=""
+SKILLS=""
 SEED_CONFIG=1
 VOICE=0
 while [[ $# -gt 0 ]]; do
@@ -42,8 +47,13 @@ while [[ $# -gt 0 ]]; do
 	--extensions)
 		[[ $# -ge 2 ]] || { echo "install.sh: --extensions needs a value" >&2; exit 2; }
 		SELECT="$2"; shift 2 ;;
+	--skills)
+		[[ $# -ge 2 ]] || { echo "install.sh: --skills needs a value" >&2; exit 2; }
+		SKILLS="$2"; shift 2 ;;
 	--list)
-		printf '%s\n' "${ALL_EXTENSIONS[@]}"; exit 0 ;;
+		printf '%s\n' "${ALL_EXTENSIONS[@]}"
+		[[ -d "$HERE/skills" ]] && find "$HERE/skills" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -exec basename {} \; | sort
+		exit 0 ;;
 	--no-config)
 		SEED_CONFIG=0; shift ;;
 	--voice)
@@ -73,16 +83,40 @@ if [[ "$SELECT" == "all" || -z "$SELECT" ]]; then
 else
 	validate "$SELECT"
 fi
+if [[ "$SKILLS" == "all" ]]; then SKILLS=""; fi
+
+needs_mcp_adapter() {
+	[[ -d "$HERE/skills" ]] || return 1
+	[[ "$SKILLS" == "none" ]] && return 1
+	[[ -z "$SKILLS" ]] && return 0
+	local -a want
+	IFS=, read -ra want <<<"$SKILLS"
+	local name
+	for name in "${want[@]}"; do
+		name="${name%% }"; name="${name## }"
+		case "$name" in
+		google-drive|google-doc-style|google-slides-diagram|gdoc-comment-address)
+			return 0 ;;
+		esac
+	done
+	return 1
+}
 
 echo "→ registering package with pi"
 pi install "$SOURCE"
 
+# The Google Workspace skills call a gdrive MCP server via pi-mcp-adapter.
+if needs_mcp_adapter && ! grep -q pi-mcp-adapter "$AGENT/settings.json" 2>/dev/null; then
+	echo "→ installing pi-mcp-adapter (used by the Google Workspace skills)"
+	pi install npm:pi-mcp-adapter@3.2.0
+fi
+
 if [[ -n "$SELECT" ]]; then
 	echo "→ loading only: ${SELECT//,/ }"
-	node "$HERE/lib/select-extensions.cjs" "$AGENT/settings.json" "$SOURCE" --extensions "$SELECT"
+	node "$HERE/lib/select-extensions.cjs" "$AGENT/settings.json" "$SOURCE" --extensions "$SELECT" ${SKILLS:+--skills "$SKILLS"}
 else
 	echo "→ all extensions enabled (run again with --extensions <list> to pick)"
-	node "$HERE/lib/select-extensions.cjs" "$AGENT/settings.json" "$SOURCE" --extensions all
+	node "$HERE/lib/select-extensions.cjs" "$AGENT/settings.json" "$SOURCE" --extensions all ${SKILLS:+--skills "$SKILLS"}
 fi
 
 if [[ -n "$SELECT" ]] && [[ "$SELECT" == *"voice"* ]]; then
