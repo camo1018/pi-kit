@@ -20,11 +20,11 @@ Phone:  open the URL, type the code         → done, add to home screen
 ```sh
 cd ~/Code/pi-kit
 
-# 1. Credentials: launchd starts the daemon with no environment, so its child
-#    pi processes cannot authenticate and nothing runs. Name the variables a
-#    working pi has in your shell; they are saved (mode 600) for the daemon.
-#    Use whatever your provider setup actually sets — this is an example:
-ORCH_WEB_ENV_VARS='MY_PROVIDER_BASE_URL MY_PROVIDER_TOKEN_PATH NODE_EXTRA_CA_CERTS' \
+# 1. Environment (optional — skip if your credentials live in ~/.pi/agent/auth.json):
+#    launchd starts the daemon with almost no environment, so if your provider
+#    needs shell env vars (API keys, custom gateway URL, proxy, or corporate CA
+#    certs), capture them once from a working shell (saved mode 600):
+ORCH_WEB_ENV_VARS='ANTHROPIC_API_KEY NODE_EXTRA_CA_CERTS' \
   ./scripts/orch-web-install.sh --capture-env
 
 # 2. Install + start as a login service (survives reboot, restarts on crash):

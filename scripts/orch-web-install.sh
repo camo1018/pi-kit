@@ -11,10 +11,10 @@
 #   ./scripts/orch-web-install.sh --no-term        disable terminals again
 #   ./scripts/orch-web-install.sh --remove         stop and remove
 #
-# Run --capture-env once from a terminal where pi works, with
-# ORCH_WEB_ENV_VARS set. launchd starts the daemon with almost no environment,
-# so without this its child pi processes cannot authenticate and a message from
-# the phone silently fails to run.
+# If your provider relies on shell env vars or custom CA certs (rather than
+# ~/.pi/agent/auth.json), run --capture-env once from a terminal where pi works
+# with ORCH_WEB_ENV_VARS set. launchd starts the daemon with almost no
+# environment, so without this its child pi processes cannot authenticate.
 #
 # Logs: ~/.pi/agent/orch-web.log
 set -eu
@@ -69,9 +69,24 @@ $name='$quoted'"
     echo "Run this where pi works." >&2
     exit 1
   fi
+  # Preserve --term opt-in if it was previously enabled in this file.
+  allow_term=""
+  case " $keep " in
+    *" ORCH_WEB_ALLOW_TERM "*) ;;
+    *)
+      if [ -f "$envfile" ]; then
+        allow_term=$(grep '^ORCH_WEB_ALLOW_TERM=' "$envfile" 2>/dev/null | tail -n 1 || true)
+      fi
+      ;;
+  esac
   mkdir -p "$(dirname "$envfile")"
-  printf '%s\n' "$out" > "$envfile"
-  chmod 600 "$envfile"
+  tmp="$envfile.tmp.$$"
+  {
+    printf '%s\n' "$out"
+    if [ -n "$allow_term" ]; then printf '%s\n' "$allow_term"; fi
+  } > "$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$envfile"
   echo "wrote $envfile ($count variables, mode 600)"
   echo "restart the daemon to pick it up: launchctl kickstart -k gui/$uid/dev.pi.orch-web"
 }
@@ -182,7 +197,7 @@ case "${1:-}" in
   exec "$root/scripts/orch-web.sh" --pair
   ;;
 --help|-h)
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
   ;;
 "")
