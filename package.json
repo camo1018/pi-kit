@@ -12,6 +12,7 @@
       "extensions/inbox-questions/index.ts",
       "extensions/group-memory/index.ts",
       "extensions/session-workers/index.ts",
+      "extensions/side-chat/index.ts",
       "extensions/plan-mode/index.ts",
       "extensions/inline-skills/index.ts",
       "extensions/notify/index.ts",

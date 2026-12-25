@@ -809,6 +809,75 @@ export class WorkerTeam {
 		return worker;
 	}
 
+	async spawnBranched(opts: {
+		id: string;
+		sessionFile: string;
+		parentId: string;
+		title: string;
+		prompt?: string;
+		cwd: string;
+		model?: string;
+		extensionPath: string;
+		/** Opt in to a wake when this team settles. Default false. */
+		wake?: boolean;
+	}): Promise<Worker> {
+		// If branching from inside an existing worker/side-chat, attach to its
+		// root parent so all side-chats stay nested under the original parent.
+		const parentId = this.parent(opts.parentId);
+		const id = validId(opts.id);
+		if (!opts.title.trim()) {
+			throw new Error("Side chat requires a nonempty title");
+		}
+		if (opts.prompt !== undefined && !opts.prompt.trim()) {
+			throw new Error("Side chat requires a nonempty prompt");
+		}
+		if (!fs.statSync(opts.cwd).isDirectory()) {
+			throw new Error("Worker cwd must be an existing directory");
+		}
+		if (!fs.existsSync(opts.sessionFile)) {
+			throw new Error("Branched session file does not exist");
+		}
+		const worker: Worker = {
+			id,
+			parentId,
+			ownerPid: process.pid,
+			ownerToken: PROCESS_TOKEN,
+			wake: opts.wake === true,
+			title: opts.title
+				.replace(/[\r\n]/g, " ")
+				.trim()
+				.slice(0, 200),
+			cwd: opts.cwd,
+			extensionPath: opts.extensionPath,
+			createdAt: Date.now(),
+		};
+		const file = this.workerFile(worker.id);
+		writeJson(file, worker);
+		registerWakeWorker(this.stateDir, worker.parentId, worker.id);
+		const groups = new InboxGroups(this.agentDir);
+		try {
+			const group = sessionGroup(groups.load(), parentId);
+			if (group) await groups.assign(worker.id, group.id);
+		} catch (error) {
+			fs.rmSync(file);
+			throw error;
+		}
+		this.supervise(parentId);
+		this.runner.rename(worker.id, worker.title);
+		if (opts.prompt !== undefined) {
+			this.runner.send({
+				id: worker.id,
+				cwd: worker.cwd,
+				sessionFile: opts.sessionFile,
+				title: worker.title,
+				text: opts.prompt,
+				model: opts.model,
+				extensionPaths: [opts.extensionPath],
+			});
+		}
+		return worker;
+	}
+
 	private saved(id: string) {
 		return readJson(
 			path.join(this.agentDir, "inbox-agents", `${validId(id)}.json`),
