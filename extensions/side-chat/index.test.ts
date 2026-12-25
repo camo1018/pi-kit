@@ -8,6 +8,8 @@ import sideChatExtension, {
 	SIDE_CHAT_SHORTCUT,
 	startSideChat,
 } from "./index.ts";
+import { composeFooterLine } from "../inbox/footer.ts";
+import { createSubagentBadgeReader } from "../session-workers/index.ts";
 import { WorkerTeam } from "../session-workers/workers.ts";
 
 test("startSideChat clones at current leaf, registers child worker without prompt, and switches to it", async () => {
@@ -262,4 +264,27 @@ test("extension registers /side command and ctrl+shift+b shortcut routing to /si
 	assert.deepEqual(sent, [
 		{ text: "/side", opts: { expandPromptTemplates: true } },
 	]);
+});
+
+test("subagent badge renders after group and before title on the footer line", () => {
+	const team = {
+		parent: (id: string) => (id === "child-1" ? "parent-1" : id),
+	};
+	const badge = createSubagentBadgeReader(team, 0);
+	assert.equal(badge("child-1"), "↳ subagent");
+	assert.equal(badge("parent-1"), undefined);
+
+	const plain = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+	const line = composeFooterLine(
+		{
+			group: "Payments",
+			badge: badge("child-1"),
+			name: "New sidechat",
+			dir: "~/Code/pi-kit",
+			branch: "main",
+		},
+		100,
+		plain,
+	);
+	assert.ok(line?.startsWith("Payments • ↳ subagent • New sidechat"));
 });

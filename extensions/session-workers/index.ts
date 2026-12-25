@@ -11,6 +11,7 @@ import {
 } from "../../lib/inbox-agents.ts";
 import { installBackgroundMcpAutoApproval } from "../../lib/background-mcp-approval.ts";
 import { registerLoadedExtension } from "../../lib/loaded-extensions.ts";
+import { footerState } from "../inbox/footer.ts";
 import { trace } from "./trace.ts";
 import { bounded, WorkerTeam } from "./workers.ts";
 import {
@@ -123,6 +124,32 @@ function safeSessionId(ctx: { sessionManager: { getSessionId(): string } }): str
 	}
 }
 
+/** Cached footer badge reader: returns `"↳ subagent"` for worker sessions. */
+export function createSubagentBadgeReader(
+	team: Pick<WorkerTeam, "parent">,
+	ttlMs = 1000,
+): (id?: string) => string | undefined {
+	let cache: { id: string; badge: string | undefined; at: number } = {
+		id: "",
+		badge: undefined,
+		at: 0,
+	};
+	return (id?: string) => {
+		if (!id) return undefined;
+		const now = Date.now();
+		if (id !== cache.id || now - cache.at > ttlMs) {
+			let badge: string | undefined;
+			try {
+				badge = team.parent(id) !== id ? "↳ subagent" : undefined;
+			} catch {
+				badge = undefined;
+			}
+			cache = { id, badge, at: now };
+		}
+		return cache.badge;
+	};
+}
+
 /** The runner is injectable so tests never launch real model processes. */
 export function registerSessionWorkers(
 	pi: ExtensionAPI,
@@ -131,6 +158,7 @@ export function registerSessionWorkers(
 ): void {
 	registerLoadedExtension("session-workers");
 	const extensionPath = fileURLToPath(import.meta.url);
+	footerState().badge = createSubagentBadgeReader(team);
 
 	pi.on("session_start", (_event, ctx) => {
 		if (process.env.BIGBRAIN_MAINT === "1") return;

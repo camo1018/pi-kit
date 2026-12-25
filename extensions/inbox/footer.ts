@@ -25,6 +25,8 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 export interface FooterParts {
 	/** Group name, shown first. */
 	group?: string;
+	/** Optional badge shown after group and before session name (e.g. subagent). */
+	badge?: string;
 	/** Session name/title. */
 	name?: string;
 	/** Session working directory, already abbreviated to `~`. */
@@ -66,6 +68,7 @@ export function composeFooterLine(
 ): string | undefined {
 	const left: string[] = [];
 	if (parts.group) left.push(style.bold(style.fg("accent", parts.group)));
+	if (parts.badge) left.push(style.fg("warning", parts.badge));
 	if (parts.name) left.push(style.fg("text", parts.name));
 	if (!left.length || width <= 0) return undefined;
 	const leftText = left.join(style.fg("muted", " • "));
@@ -100,11 +103,15 @@ export function composeFooterLine(
 export function footerParts(
 	footer: any,
 	groupName: (id?: string) => string | undefined,
+	badge?: (id?: string) => string | undefined,
 ): FooterParts | undefined {
 	const sm = footer?.session?.sessionManager;
 	if (!sm || typeof sm.getCwd !== "function") return undefined;
+	const id = sm.getSessionId?.();
+	const badgeValue = badge?.(id);
 	return {
-		group: groupName(sm.getSessionId?.()),
+		group: groupName(id),
+		...(badgeValue ? { badge: badgeValue } : {}),
 		name: sm.getSessionName?.(),
 		dir: homeDir(sm.getCwd() ?? ""),
 		branch: footer?.footerData?.getGitBranch?.() ?? undefined,
@@ -155,6 +162,7 @@ export function createGroupNameReader(
 
 export interface FooterState {
 	groupName: (id?: string) => string | undefined;
+	badge?: (id?: string) => string | undefined;
 	/** ctx.ui.theme: a live proxy, so theme switches apply without re-patching. */
 	theme: FooterStyle;
 	patched?: boolean;
@@ -182,7 +190,7 @@ export function patchFooterRender(Footer: any): void {
 		try {
 			const live = footerState();
 			const line = composeFooterLine(
-				footerParts(this, live.groupName) ?? {},
+				footerParts(this, live.groupName, live.badge) ?? {},
 				width,
 				live.theme,
 			);
