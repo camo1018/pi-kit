@@ -2349,6 +2349,26 @@ class InboxComponent {
 		this.rebuild();
 	}
 
+	private toggleAllFamilies() {
+		if (this.state.query.trim())
+			return this.say("Clear search to change folds.");
+		const parents = [...this.families.entries()]
+			.filter(([, item]) => !item.child && item.children.length > 0);
+		if (!parents.length) return;
+		const next = parents.some(([, item]) => !item.expanded);
+		try {
+			for (const [id] of parents) this.folds.setExpanded(id, next);
+		} catch (error) {
+			return this.say(`Could not save worker folds: ${String(error)}`);
+		}
+		if (!next) {
+			const sel = this.visible[this.selected];
+			const item = sel ? this.families.get(sel.info.id) : undefined;
+			if (item?.child && item.parentId) this.state.selectedId = item.parentId;
+		}
+		this.rebuild();
+	}
+
 	private toggleArchive(row: Row) {
 		const result = archiveFamily(row.info.id);
 		const ids = new Set(result.ids);
@@ -2533,6 +2553,8 @@ class InboxComponent {
 			if (row) this.done({ action: "movegroup", row });
 		} else if (ch === " ") {
 			if (row && !isKeyRepeat(data)) this.toggleFamily(row);
+		} else if (ch === "e") {
+			if (!isKeyRepeat(data)) this.toggleAllFamilies();
 		} else if (ch === "s") {
 			if (!isKeyRepeat(data)) this.toggleGroupLayout();
 		} else if (kb.matches(data, "tui.select.up") || ch === "k")

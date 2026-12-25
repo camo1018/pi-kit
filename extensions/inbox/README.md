@@ -37,6 +37,7 @@ Pi-kit's `config/keybindings.json` binds `app.thinking.cycle` to `ctrl+shift+e`,
 | `↑` `↓` / `j` `k` | Move |
 | `←` `→` | Move up / down 5 rows |
 | `space` | Expand/collapse the selected worker family; from a child, collapse returns selection to its parent |
+| `e` | Expand or collapse all worker families in the current view |
 | `PgUp` `PgDn`, `home` `end` | Page / jump to top or bottom |
 | `enter` | **Agent view**: live transcript of the session; `r` there to reply (see [Background agents](#background-agents)) |
 | `o` | Open (switch to) the selected session in this window. In orchestrator mode: open it attached (same as `enter`) |
