@@ -23,6 +23,7 @@
  *   POST /api/rename            { id, name }
  *   POST /api/rename/suggest    { id }  -> { title } from one cheap model call
  *   POST /api/clone             { id }            cut before a run's active prompt
+ *   POST /api/side-chat         { id }            branch a side-chat child under the root parent
  *   POST /api/group/move        { id, groupId? }  groupId omitted = Ungrouped
  *   POST /api/group/edit        { action, id?, name? }  create / rename / remove / default
  *   POST /api/meta              { id, patch }     pin / archive / unread / hide
@@ -51,6 +52,7 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	getAgentDir,
 	ModelRuntime,
@@ -85,6 +87,8 @@ import {
 	type WorkerLink,
 } from "../inbox/families.ts";
 import { InboxGroups } from "../inbox/groups.ts";
+import { WorkerTeam, type Worker } from "../session-workers/workers.ts";
+import { SIDE_CHAT_DEFAULT_TITLE } from "../side-chat/index.ts";
 import { beforeRun } from "../../lib/session-branch.ts";
 import { writeClone } from "../../lib/session-clone.ts";
 import {
@@ -111,6 +115,10 @@ const AGENT_DIR = getAgentDir();
 const SESSIONS_DIR = path.join(AGENT_DIR, "sessions");
 const LIVE_DIR = path.join(AGENT_DIR, "inbox-live");
 const STORE_PATH = path.join(AGENT_DIR, "inbox.json");
+const SESSION_WORKERS_EXT = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"../session-workers/index.ts",
+);
 const TAIL_BYTES = 128 * 1024;
 /** Live SSE seed: only the last N transcript messages, so a phone on 4G stays cheap. */
 const SSE_TRANSCRIPT_LIMIT = 60;
@@ -2363,6 +2371,11 @@ async function handle(
 			const id = (body as any).id as string;
 			return sendJson(res, 200, doClone(id));
 		}
+		if (route === "/api/side-chat") {
+			const id = (body as any).id as string;
+			if (!id) throw new Error("id is required");
+			return sendJson(res, 200, await doSideChat(id));
+		}
 		if (route === "/api/group/move") {
 			const { id, groupId } = body as { id: string; groupId?: string };
 			// Ungrouped is the absence of a membership, not a group id.
@@ -2672,6 +2685,104 @@ function doClone(id: string) {
 	}
 	say("clone", { from: id, to: clone.id });
 	return { ok: true, id: clone.id, name: clone.name, file: clone.file };
+}
+
+/**
+ * Branch a side-chat child under the session's root parent — the daemon's
+ * counterpart to the TUI's `/side` and `ctrl+shift+b`.
+ *
+ * Matches `extensions/side-chat/index.ts`:
+ *   - When called on an existing side-chat/worker, clones the ROOT parent's
+ *     history rather than the side-chat's, so transcript lineage and inbox
+ *     tree placement agree.
+ *   - Cuts before the active prompt if the root parent has a run in flight.
+ *   - Titles the branch `"New sidechat"`, inherits the parent's inbox group
+ *     and model, and registers it via `WorkerTeam.spawnBranched` with
+ *     `wake: false` and no initial prompt.
+ */
+export async function doSideChat(id: string) {
+	const team = new WorkerTeam(AGENT_DIR);
+	const rootParentId = team.parent(id);
+	const sourceFile = sessionFileOf(rootParentId);
+	if (!sourceFile || !fs.existsSync(sourceFile)) {
+		throw new Error(
+			rootParentId !== id
+				? `could not find parent session file (${rootParentId})`
+				: "that session isn't saved yet — nothing to branch",
+		);
+	}
+	const agent = getAgent(rootParentId);
+	const sm = SessionManager.open(sourceFile);
+	const leaf =
+		agent && isAgentRunning(agent) ? beforeRun(sm, agent) : sm.getLeafId();
+	if (leaf === undefined) {
+		throw new Error(
+			"can't locate the run's checkpoint, so nothing was branched",
+		);
+	}
+	const cwd = sm.getCwd() || agent?.cwd || process.cwd();
+	let cwdOk = false;
+	try {
+		cwdOk = fs.statSync(cwd).isDirectory();
+	} catch {
+		cwdOk = false;
+	}
+	if (!cwdOk) {
+		throw new Error(`session directory no longer exists: ${cwd}`);
+	}
+	const model = agent?.model ?? agent?.nextModel ?? sessionModel(sourceFile);
+	const title = SIDE_CHAT_DEFAULT_TITLE;
+	const clone = writeClone({
+		file: sourceFile,
+		sessionDir: path.dirname(sourceFile),
+		leaf,
+		// Same reason as doClone: a branch cut at a tool result would read as
+		// stalled until it has activity of its own.
+		onCloned: (cloneId) => {
+			updateMeta(cloneId, (m) => {
+				m.clonedAt = Date.now();
+			});
+		},
+	});
+	let worker: Worker;
+	try {
+		SessionManager.open(clone.file).appendSessionInfo(title);
+		if (model && model !== sessionModel(clone.file)) {
+			setAgentModel(clone.id, clone.file, model);
+		}
+		worker = await team.spawnBranched({
+			id: clone.id,
+			sessionFile: clone.file,
+			parentId: rootParentId,
+			title,
+			cwd,
+			model,
+			extensionPath: SESSION_WORKERS_EXT,
+			wake: false,
+		});
+	} catch (error) {
+		try {
+			fs.rmSync(clone.file, { force: true });
+		} catch {
+			// best effort cleanup of orphan clone
+		}
+		try {
+			updateMeta(clone.id, (m) => {
+				m.clonedAt = undefined;
+			});
+		} catch {
+			// best effort cleanup of inbox metadata
+		}
+		throw error;
+	}
+	say("side-chat", { from: id, parent: rootParentId, to: clone.id });
+	return {
+		ok: true,
+		id: clone.id,
+		parentId: worker.parentId,
+		name: title,
+		file: clone.file,
+	};
 }
 
 /** Create / rename / remove a group, or change the default. */

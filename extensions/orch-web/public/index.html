@@ -190,6 +190,10 @@
   #detailHead { flex: 0 0 auto; position: static; }
   #back { font-size: 26px; line-height: 1; padding: 2px 12px 6px 8px;
     color: var(--accent); min-height: 0; }
+  #subBadge { min-height: 0; padding: 3px 8px; background: transparent;
+    white-space: nowrap; flex: 0 0 auto; font-size: 11.5px; }
+  #sideBtn { font-size: 13px; padding: 6px 9px; white-space: nowrap;
+    flex: 0 0 auto; color: var(--accent); }
   /* min-height:0 so the scroller can shrink below its content height; without
      it a column flex child refuses to shrink and the overflow escapes to the
      page. overscroll-behavior keeps a flick at either end from scrolling the
@@ -399,6 +403,8 @@
   <header id="detailHead">
     <button class="ghost" id="back" aria-label="Back to the list">‹</button>
     <h1 id="h2">…</h1>
+    <button class="pill work hidden" id="subBadge" title="Open parent session">↳ subagent</button>
+    <button class="ghost" id="sideBtn" title="Side chat (Ctrl+Shift+B)" aria-label="Start a side chat">↳ Side</button>
     <button class="ghost hidden" id="qBtn2" title="Questions">❓</button>
     <button class="ghost" id="moreBtn" title="Session actions">⋯</button>
   </header>
@@ -1101,6 +1107,8 @@
 
   async function open(id) {
     store.id = id;
+    store.row = null;
+    inFlight.length = 0;
     // A previous session's payload must never be repainted onto this one.
     store.last = null;
     document.body.classList.add("detail-open");
@@ -1109,11 +1117,18 @@
     $("#list").classList.add("hidden");
     $("#log").textContent = "";
     $("#h2").textContent = "…";
+    $("#subBadge").classList.add("hidden");
     api("/api/seen", { id }).catch(() => {});
     watch(id);
     // Give the phone's back gesture something to pop, so it returns to the
-    // list instead of leaving the app.
-    if (history.state?.orch !== id) history.pushState({ orch: id }, "", "#" + id);
+    // list instead of leaving the app. Switching session-to-session (clone,
+    // side chat, open parent) replaces in place so one back gesture still
+    // reaches the list cleanly.
+    if (history.state?.orch && history.state.orch !== "questions") {
+      if (history.state.orch !== id) history.replaceState({ orch: id }, "", "#" + id);
+    } else if (history.state?.orch !== id) {
+      history.pushState({ orch: id }, "", "#" + id);
+    }
     // Deliberately do NOT focus the composer on entry: on a phone that pops the
     // keyboard and covers half the transcript before you have read anything.
     // The composer takes focus when tapped, which is when you want to type.
@@ -1375,6 +1390,7 @@
     // fingerprint that has not moved.
     store.last = data;
     $("#h2").textContent = row.title;
+    $("#subBadge").classList.toggle("hidden", !row.parentId);
     document.title = row.title;
 
     const log = $("#log");
@@ -1569,6 +1585,13 @@
     const box = $("#input");
     const text = box.value.trim();
     if (!text || !store.id) return;
+    if (text === "/side") {
+      completion.close();
+      box.value = "";
+      box.style.height = "auto";
+      await sideChatSession(store.row || { id: store.id });
+      return;
+    }
     completion.close();
     box.value = "";
     box.style.height = "auto";
@@ -1702,6 +1725,12 @@
         icon: "↗", label: "Open",
         run: () => open(row.id),
       });
+      if (row.parentId) {
+        act(items, {
+          icon: "↖", label: "Open parent",
+          run: () => open(row.parentId),
+        });
+      }
       act(items, {
         icon: "✎", label: "Rename",
         run: () => renameSheet(row),
@@ -1710,6 +1739,15 @@
         icon: "⇄", label: "Change model",
         sub: row.model ? shortModel(row.model) : undefined,
         run: () => modelSheet(row),
+      });
+      act(items, {
+        icon: "↳", label: "Side chat",
+        sub: row.parentId
+          ? "branch another side chat from the parent"
+          : row.state === "working"
+            ? "branch child before the active prompt"
+            : "branch a child session under this one",
+        run: () => sideChatSession(row),
       });
       act(items, {
         icon: "⧉", label: "Clone",
@@ -1973,6 +2011,26 @@
       }
     } catch {
       // keep the old list
+    }
+  }
+
+  let sideChatBusy = false;
+  async function sideChatSession(row) {
+    if (!row?.id || sideChatBusy) return;
+    sideChatBusy = true;
+    const btn = $("#sideBtn");
+    if (btn) btn.disabled = true;
+    toast("Starting side chat…", 10_000);
+    try {
+      const r = await api("/api/side-chat", { id: row.id });
+      toast("Side chat ready");
+      await refresh();
+      if (r?.id) open(r.id);
+    } catch (e) {
+      toast(e.message, 6000);
+    } finally {
+      sideChatBusy = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -2460,6 +2518,9 @@
           const commands = catalog.commands || [];
           const prompts = catalog.prompts || [];
           // Ranked together, so an exact name wins over a description substring.
+          // Commands handled directly by this client instead of a `--mode json`
+          // child, so selecting them from `/` does not warn as interactive-only.
+          const CLIENT_COMMANDS = new Set(["side"]);
           const scored = [];
           for (const c of commands) {
             const s = Math.max(...[c.name, c.description || ""].map((h) => fuzzyScore(h, ctx.query)));
@@ -2472,7 +2533,7 @@
               // background child, and pi-kit's handlers all require "tui", so
               // they are listed for parity but do nothing there.
               insert: `/${c.name}`,
-              warn: !c.executesInRun,
+              warn: !c.executesInRun && !CLIENT_COMMANDS.has(c.name),
               score: s,
             });
           }
@@ -2668,11 +2729,32 @@
   $("#newBtn").onclick = newAgent;
   $("#menuBtn").onclick = listMenu;
   $("#moreBtn").onclick = () => { if (store.row) rowMenu(store.row); };
+  $("#sideBtn").onclick = () => {
+    if (store.id) sideChatSession(store.row || { id: store.id });
+  };
+  $("#subBadge").onclick = () => {
+    if (store.row?.parentId) open(store.row.parentId);
+  };
   $("#qBtn").onclick = openQuestions;
   $("#qBtn2").onclick = openQuestions;
   $("#qBack").onclick = dismissQuestions;
   $("#qRefresh").onclick = () => loadQuestions().catch((e) => toast(e.message));
   $("#send").onclick = submit;
+  // Mirror the TUI's `ctrl+shift+b` side-chat shortcut when viewing a session
+  // on a desktop browser.
+  window.addEventListener("keydown", (e) => {
+    if (
+      store.id &&
+      !e.metaKey &&
+      !e.altKey &&
+      e.ctrlKey &&
+      e.shiftKey &&
+      e.key.toLowerCase() === "b"
+    ) {
+      e.preventDefault();
+      void sideChatSession(store.row || { id: store.id });
+    }
+  });
   // Enter writes a newline: the Send button is right there, so the return key
   // has no reason to be destructive. Cmd/Ctrl+Enter keeps a keyboard send for
   // a desktop, where reaching for the button is the slower path.

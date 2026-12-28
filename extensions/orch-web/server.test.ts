@@ -21,9 +21,11 @@ process.env.HOME = home;
 const agentDir = path.join(home, ".pi", "agent");
 fs.mkdirSync(path.join(agentDir, "sessions"), { recursive: true });
 
-const { buildRow, buildRows, eventBytes, firstUserText, lanAddress, liveItems,
-	mentionChoices, modelChoices, parseBattery, readLinesAt, readName, readTail,
-	sanitizeForLog, transcript, trimLiveByTranscript } = await import("./server.ts");
+const { buildRow, buildRows, doSideChat, eventBytes, firstUserText, lanAddress,
+	liveItems, mentionChoices, modelChoices, parseBattery, readLinesAt, readName,
+	readTail, sanitizeForLog, transcript, trimLiveByTranscript } = await import("./server.ts");
+const { InboxGroups } = await import("../inbox/groups.ts");
+const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 
 /** Where writeSession puts a session, so a test can read the file back. */
 function sessionPathOf(id: string) {
@@ -1084,4 +1086,116 @@ test("battery: a machine with no battery parses to no percent, so the pill hides
 	const info = parseBattery("Now drawing from 'AC Power'\n");
 	assert.equal(info.percent, undefined);
 	assert.equal(info.ac, true);
+});
+
+// ── side chat ───────────────────────────────────────────────────────
+
+test("side chat: branches history, titles New sidechat, inherits group and model, nests under parent", async () => {
+	const parentId = "d0000001-0000-4000-8000-000000000001";
+	const parentFile = writeSession({
+		id: parentId,
+		cwd: home,
+		name: "Parent Investigation",
+		messages: [user("parent question"), assistant("parent answer")],
+	});
+	// Record a model choice on the parent's active branch so inheritance is exercised.
+	SessionManager.open(parentFile).appendModelChange("example-provider", "model-1");
+
+	const groups = new InboxGroups(agentDir);
+	const group = await groups.create("Side Chat Group");
+	await groups.assign(parentId, group.id);
+
+	const res = await doSideChat(parentId);
+	assert.equal(res.ok, true);
+	assert.equal(res.name, "New sidechat");
+	assert.equal(res.parentId, parentId);
+	assert.ok(fs.existsSync(res.file));
+	assert.equal(readName(res.file), "New sidechat");
+
+	// Worker record is registered under parentId with wake off.
+	const workerFile = path.join(
+		agentDir,
+		"session-workers",
+		"workers",
+		`${res.id}.json`,
+	);
+	assert.ok(fs.existsSync(workerFile), "worker record must exist");
+	const worker = JSON.parse(fs.readFileSync(workerFile, "utf8"));
+	assert.equal(worker.parentId, parentId);
+	assert.equal(worker.wake, false);
+	assert.equal(worker.title, "New sidechat");
+
+	// History, group, model, and family nesting match the parent.
+	const msgs = transcript(res.file);
+	assert.ok(msgs.some((m) => m.role === "user" && m.text.includes("parent question")));
+	assert.ok(msgs.some((m) => m.role === "assistant" && m.text.includes("parent answer")));
+
+	const childRow = buildRow(res.id);
+	assert.ok(childRow);
+	assert.equal(childRow.title, "New sidechat");
+	assert.equal(childRow.parentId, parentId);
+	assert.equal(childRow.groupId, group.id);
+	assert.equal(childRow.model, "example-provider/model-1");
+
+	const parentRow = buildRows().rows.find((r) => r.id === parentId);
+	assert.ok(parentRow);
+	assert.equal(parentRow.children, 1);
+
+	// Branching from inside a side chat must clone the ROOT parent's history,
+	// never the side chat's own messages, and stay nested under the same root.
+	const sideLines = fs.readFileSync(res.file, "utf8").trim().split("\n");
+	const lastId = JSON.parse(sideLines[sideLines.length - 1]).id;
+	sideLines.push(
+		JSON.stringify({
+			type: "message",
+			id: "side-u1",
+			parentId: lastId,
+			timestamp: "2026-01-01T00:01:00.000Z",
+			message: user("side-a only prompt"),
+		}),
+		JSON.stringify({
+			type: "message",
+			id: "side-a1",
+			parentId: "side-u1",
+			timestamp: "2026-01-01T00:01:01.000Z",
+			message: assistant("side-a only reply"),
+		}),
+	);
+	fs.writeFileSync(res.file, `${sideLines.join("\n")}\n`);
+
+	const sibling = await doSideChat(res.id);
+	assert.equal(sibling.parentId, parentId);
+	const siblingMsgs = transcript(sibling.file);
+	assert.ok(
+		siblingMsgs.some((m) => m.role === "user" && m.text.includes("parent question")),
+		"sibling should inherit root parent history",
+	);
+	assert.ok(
+		!siblingMsgs.some((m) => m.text.includes("side-a only")),
+		"sibling must not inherit the first side chat's messages",
+	);
+	const parentAfter = buildRows().rows.find((r) => r.id === parentId);
+	assert.equal(parentAfter?.children, 2);
+});
+
+test("side chat: rejects unsaved sessions and missing cwd without leaving orphans", async () => {
+	await assert.rejects(
+		() => doSideChat("d0000009-0000-4000-8000-000000000009"),
+		/isn't saved yet/,
+	);
+
+	const badCwdId = "d0000002-0000-4000-8000-000000000002";
+	writeSession({
+		id: badCwdId,
+		cwd: path.join(home, "does-not-exist-worktree"),
+		messages: [user("hi"), assistant("hello")],
+	});
+	const dir = path.join(agentDir, "sessions", "--scratch--");
+	const beforeFiles = fs.readdirSync(dir).length;
+	await assert.rejects(() => doSideChat(badCwdId), /no longer exists/);
+	assert.equal(
+		fs.readdirSync(dir).length,
+		beforeFiles,
+		"failed side chat must not leave an orphan session file",
+	);
 });

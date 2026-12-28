@@ -66,6 +66,7 @@ First connection triggers a macOS firewall prompt for `node` — **Allow**.
 | Dismiss the keyboard | tap anywhere in the transcript |
 | See what's queued | the queue strip above the composer: **now** / **✕** per item, plus why it is waiting (see below) |
 | Start an agent | **＋** in the header (prompt, directory, group, model) |
+| Side chat | **↳ Side** in the session header, `⋯` → **Side chat**, `/side`, or `Ctrl+Shift+B` (branches a child session under the root parent) |
 | Groups | **☰** → Groups |
 | List layout (grouped / flat) | **☰** → Flat list / Group by group |
 | Show / hide tool calls | **☰** → Hide tool calls (remembered per device) |
@@ -222,8 +223,10 @@ Every row's `⋯` opens the same set the inbox list has on its keys:
 | Action | Notes |
 |---|---|
 | Open | |
+| Open parent | Shown on delegated workers / side chats; tapping the header's `↳ subagent` pill does the same |
 | Rename | A running agent applies it on its next turn. **Suggest a name** is in the same sheet |
 | Change model | `enabledModels` from `settings.json`, then a thinking level |
+| Side chat | Branches a `"New sidechat"` child under the root parent (inherits group + model, `wake: false`); from a side chat, branches from its parent's history |
 | Clone | A working agent is cut *before* its active prompt |
 | Move to group | includes "New group…" |
 | Pin / unpin | |

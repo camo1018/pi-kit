@@ -170,3 +170,31 @@ test("the pill colours only a genuinely charging or genuinely low battery", () =
 	// would sit there red.
 	assert.match(html, /classList\.toggle\("low", !b\.charging && b\.percent <= 20\)/);
 });
+
+test("side chat is wired into the detail header, row menu, /side command, and Ctrl+Shift+B", () => {
+	const head = /<header id="detailHead">[\s\S]*?<\/header>/.exec(html);
+	assert.ok(head, "the detail header is gone from public/index.html");
+	assert.match(head[0], /id="sideBtn"/);
+	assert.match(head[0], /id="subBadge"/);
+
+	const menu = /function rowMenu\(row\)[\s\S]*?\n  \}/.exec(html);
+	assert.ok(menu, "rowMenu() is gone from public/index.html");
+	assert.match(menu[0], /label: "Side chat"/);
+	assert.match(menu[0], /sideChatSession\(row\)/);
+	assert.match(menu[0], /if \(row\.parentId\)[\s\S]*?label: "Open parent"/);
+
+	const fn = /async function sideChatSession\(row\)[\s\S]*?\n  \}/.exec(html);
+	assert.ok(fn, "sideChatSession() is gone from public/index.html");
+	assert.match(fn[0], /api\("\/api\/side-chat", \{ id: row\.id \}\)/);
+	assert.match(fn[0], /open\(r\.id\)/);
+
+	const sub = /async function submit\(\)[\s\S]*?\n  \}/.exec(html);
+	assert.ok(sub, "submit() is gone from public/index.html");
+	assert.ok(
+		sub[0].indexOf('text === "/side"') >= 0 &&
+			sub[0].indexOf('text === "/side"') < sub[0].indexOf('api("/api/send"'),
+		"/side must be intercepted before /api/send",
+	);
+	assert.match(html, /CLIENT_COMMANDS = new Set\(\["side"\]\)/);
+	assert.match(html, /e\.ctrlKey[\s\S]*?e\.shiftKey[\s\S]*?e\.key\.toLowerCase\(\) === "b"/);
+});
