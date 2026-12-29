@@ -122,6 +122,7 @@ import {
 } from "../../lib/session-branch.ts";
 import { pinnedLeafFor, staleAgainstDisk } from "../../lib/session-stale.ts";
 import { writeClone as writeCloneFile } from "../../lib/session-clone.ts";
+import { branchInboxSideChat } from "./side-chat.ts";
 import { handleVisitModelInput } from "./visit-models.ts";
 import { openModelPicker } from "../model-picker/picker.ts";
 import * as os from "node:os";
@@ -2003,6 +2004,7 @@ type InboxResult =
 	| { action: "new"; pickModel: boolean; /** Present when started with G on a row: explicit group join (id undefined = Ungrouped). */ rowGroup?: { id?: string } }
 	| { action: "cancel"; row: Row }
 	| { action: "clone"; row: Row }
+	| { action: "side-chat"; row: Row }
 	| { action: "queue"; row: Row }
 	| { action: "movedir"; row: Row }
 	| { action: "groupView" }
@@ -2611,6 +2613,8 @@ class InboxComponent {
 			else this.say("not a running background agent");
 		} else if (ch === "c") {
 			if (row) this.done({ action: "clone", row });
+		} else if (ch === "S") {
+			if (row) this.done({ action: "side-chat", row });
 		} else if (ch === "m") {
 			if (row?.bg?.pending.length) {
 				this.done({ action: "queue", row });
@@ -3180,7 +3184,7 @@ class InboxComponent {
 							k("G", "new (in this group)"),
 							k("v", "peek"),
 							...(isRunning(r?.bg) ? [k("C", "cancel")] : []),
-							...(r ? [k("c", "clone")] : []),
+							...(r ? [k("c", "clone"), k("S", "side")] : []),
 							...(r?.bg?.pending.length
 								? [k("m", "manage queue")]
 								: []),
@@ -3213,7 +3217,7 @@ class InboxComponent {
 							k("n", "new agent"),
 							k("G", "new (in this group)"),
 							...(isRunning(r?.bg) ? [k("C", "cancel")] : []),
-							...(r ? [k("c", "clone")] : []),
+							...(r ? [k("c", "clone"), k("S", "side")] : []),
 							...(r?.bg?.pending.length
 								? [k("m", "manage queue")]
 								: []),
@@ -6715,6 +6719,71 @@ export default function (pi: ExtensionAPI) {
 					"info",
 				);
 				continue;
+			}
+
+			if (result.action === "side-chat") {
+				const row = result.row;
+				const model = ctx.model
+					? `${ctx.model.provider}/${ctx.model.id}`
+					: undefined;
+				let branched;
+				try {
+					branched = await branchInboxSideChat(
+						{
+							rowId: row.info.id,
+							rowFile: row.info.path,
+							rowCwd: row.info.cwd,
+							model,
+						},
+						{
+							agentDir: AGENT_DIR,
+							getAgent,
+							isRunning,
+							beforeRun,
+							writeClone,
+							groupIdFor: (id) =>
+								sessionGroup(readGroups(), id)?.id,
+						},
+					);
+				} catch (e) {
+					ctx.ui.notify(
+						`Side chat failed: ${e instanceof Error ? e.message : String(e)}`,
+						"error",
+					);
+					continue;
+				}
+				uiState.view = "inbox";
+				uiState.selectedId = branched.clone.id;
+				rowCache = await loadRows(
+					viewed.id,
+					viewWantsArchived(uiState.view),
+				);
+				(globalThis as any)[ROWS_KEY] = rowCache;
+				if (orchestrating()) {
+					const ms = modeState();
+					const sticky =
+						ms.takenOver.size > 0 || ms.takeoverWhenDone.size > 0
+							? (ms.takenOver.values().next().value ??
+								ms.takeoverWhenDone.values().next().value)
+							: undefined;
+					if (sticky) {
+						const tui = activeInboxTui(ctx);
+						if (
+							tui &&
+							openVisit(tui, ctx, {
+								mainId: String(sticky),
+								id: branched.clone.id,
+								file: branched.clone.file,
+								cwd: branched.cwd,
+								title: branched.title,
+							})
+						) {
+							return;
+						}
+					}
+				}
+				await ctx.switchSession(branched.clone.file);
+				return;
 			}
 
 			if (result.action === "queue") {
